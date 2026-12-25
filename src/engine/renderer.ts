@@ -1,5 +1,6 @@
 import type {
   Enemy,
+  Footprint,
   Hero,
   LevelDefinition,
   NoiseRipple,
@@ -7,7 +8,7 @@ import type {
   Projectile,
   Prop,
   SkillSlot,
-  TileType,
+  SpeechBark,
   TimeOfDay,
   Vec2,
 } from '../types';
@@ -16,15 +17,15 @@ import { HERO_DEFS } from './heroes';
 import {
   computeVisionPolygon,
   dist,
-  ELEV_PX,
   TILE_H,
   TILE_W,
   worldToScreen,
   type WorldCollisionContext,
 } from './iso';
+import { HDTextureAtlas } from './textures';
 
 export interface CameraState {
-  x: number; // screen-space offset in world isometric pixels
+  x: number;
   y: number;
   zoom: number;
 }
@@ -37,6 +38,8 @@ export interface RenderContextData {
   ripples: NoiseRipple[];
   particles: Particle[];
   projectiles: Projectile[];
+  footprints: Footprint[];
+  barks: SpeechBark[];
   camera: CameraState;
   time: number;
   tacticalMode: boolean;
@@ -51,51 +54,10 @@ export interface RenderContextData {
   alarmLevel: number;
 }
 
-const TILE_PALETTES: Record<
-  TileType,
-  { base: string; alt: string; stroke: string; elev?: number; top?: string; left?: string; right?: string }
-> = {
-  sand: { base: '#caa571', alt: '#c29b66', stroke: 'rgba(90,62,32,0.16)' },
-  cobble: { base: '#9e927f', alt: '#928673', stroke: 'rgba(42,36,28,0.28)' },
-  grass: { base: '#6f854b', alt: '#647a43', stroke: 'rgba(38,52,24,0.2)' },
-  stone_floor: { base: '#b9aa8d', alt: '#afa082', stroke: 'rgba(72,58,38,0.28)' },
-  dirt: { base: '#9d7d57', alt: '#93734e', stroke: 'rgba(62,42,22,0.18)' },
-  water: { base: '#2b6a7c', alt: '#255f70', stroke: 'rgba(180,235,245,0.22)' },
-  shallow: { base: '#578d92', alt: '#4e8388', stroke: 'rgba(205,235,235,0.25)' },
-  carpet: { base: '#8c3128', alt: '#7e2a22', stroke: 'rgba(225,180,95,0.38)' },
-  cave_floor: { base: '#544d46', alt: '#4b453e', stroke: 'rgba(24,20,18,0.32)' },
-  low_wall: {
-    base: '#9f8f76',
-    alt: '#95856c',
-    stroke: 'rgba(45,35,22,0.45)',
-    elev: 0.55,
-    top: '#c4b397',
-    left: '#8e7d63',
-    right: '#6d5e48',
-  },
-  wall: {
-    base: '#9b8b72',
-    alt: '#908068',
-    stroke: 'rgba(35,28,18,0.55)',
-    elev: 1.55,
-    top: '#c8b89b',
-    left: '#99876c',
-    right: '#6e5e49',
-  },
-  cliff: {
-    base: '#8a6949',
-    alt: '#7e5f41',
-    stroke: 'rgba(38,24,12,0.5)',
-    elev: 1.9,
-    top: '#b98f63',
-    left: '#87603e',
-    right: '#5e4028',
-  },
-};
-
 export class IsometricRenderer {
   private lightCanvas: HTMLCanvasElement;
   private lightCtx: CanvasRenderingContext2D;
+  private atlas: HDTextureAtlas;
   private stripePatternGreen: CanvasPattern | null = null;
   private stripePatternYellow: CanvasPattern | null = null;
   private stripePatternRed: CanvasPattern | null = null;
@@ -105,13 +67,14 @@ export class IsometricRenderer {
     const lctx = this.lightCanvas.getContext('2d');
     if (!lctx) throw new Error('2D context unavailable');
     this.lightCtx = lctx;
+    this.atlas = new HDTextureAtlas();
     this.initStripePatterns();
   }
 
   private initStripePatterns(): void {
-    this.stripePatternGreen = this.createStripePattern('rgba(74, 222, 128, 0.24)', 'rgba(74, 222, 128, 0.04)');
-    this.stripePatternYellow = this.createStripePattern('rgba(250, 204, 21, 0.30)', 'rgba(250, 204, 21, 0.05)');
-    this.stripePatternRed = this.createStripePattern('rgba(248, 113, 113, 0.34)', 'rgba(248, 113, 113, 0.06)');
+    this.stripePatternGreen = this.createStripePattern('rgba(74, 222, 128, 0.28)', 'rgba(74, 222, 128, 0.05)');
+    this.stripePatternYellow = this.createStripePattern('rgba(250, 204, 21, 0.34)', 'rgba(250, 204, 21, 0.06)');
+    this.stripePatternRed = this.createStripePattern('rgba(248, 113, 113, 0.38)', 'rgba(248, 113, 113, 0.07)');
   }
 
   private createStripePattern(colorA: string, colorB: string): CanvasPattern | null {
@@ -137,8 +100,12 @@ export class IsometricRenderer {
     const { level, camera, time } = data;
     ctx.save();
 
-    // Sky / backdrop gradient by time of day
-    ctx.fillStyle = this.getBackdropColor(level.timeOfDay);
+    // Rich atmospheric sky/void backdrop gradient
+    const bg = ctx.createLinearGradient(0, 0, 0, height);
+    const [topCol, botCol] = this.getBackdropColors(level.timeOfDay);
+    bg.addColorStop(0, topCol);
+    bg.addColorStop(1, botCol);
+    ctx.fillStyle = bg;
     ctx.fillRect(0, 0, width, height);
 
     // Apply camera transform
@@ -146,55 +113,57 @@ export class IsometricRenderer {
     ctx.scale(camera.zoom, camera.zoom);
     ctx.translate(-camera.x, -camera.y);
 
-    // 1) Draw ground tiles (flat tiles first)
+    // 1) Textured HD Ground Tiles + Animated Water Caustics
     this.drawGroundTiles(ctx, level, time);
 
-    // 2) Draw floor markers (extraction zones, objective rings, snares, noise ripples)
+    // 2) Sand/Dirt Footprints (Desperados stealth detail!)
+    this.drawFootprints(ctx, data.footprints);
+
+    // 3) Ground Markers (extraction zones, objective rings, snares, noise ripples)
     this.drawGroundOverlays(ctx, data);
 
-    // 3) Draw raycasted dual-zone vision cones on ground plane
+    // 4) Enemy Patrol Route Preview (for hovered/pinned enemies or Eagle Eye)
+    this.drawPatrolRoutes(ctx, data);
+
+    // 5) Raycasted Dual-Zone Vision Cones on ground plane
     this.drawVisionCones(ctx, data);
 
-    // 4) Depth-sorted 3D elements: elevated tiles (walls/cliffs/low_walls), props, heroes, enemies
+    // 6) Depth-Sorted 3D World (textured walls/cliffs, architectural props, articulated characters)
     this.drawDepthSortedWorld(ctx, data);
 
-    // 5) Draw hero movement paths & Tactical Showdown queued plan lines ABOVE canopies for full clarity
+    // 7) Hero Movement Paths & Tactical Showdown Queued Plan Arrows ABOVE canopies
     this.drawPathsAndPlans(ctx, data);
 
-    // 6) Projectiles & floating particles
+    // 8) Projectiles, Particles & Speech Bark Bubbles
     this.drawProjectiles(ctx, data.projectiles);
     this.drawParticles(ctx, data.particles);
+    this.drawSpeechBarks(ctx, data.barks);
 
-    // 7) Skill targeting reticle on ground
+    // 9) Skill Targeting Reticle
     this.drawTargetingReticle(ctx, data);
 
     ctx.restore();
 
-    // 8) Atmospheric Lighting & Darkness pass (with warm flickering torch cutouts!)
+    // 10) Dynamic Atmospheric Lighting & Warm Fire Halos
     this.drawAtmosphereLighting(ctx, width, height, data);
 
-    // 9) Tactical Showdown sepia frame / Alarm pulse vignette / Box-selection rectangle
+    // 11) Tactical Showdown Frame / Alarm Vignette / Box Selection
     this.drawScreenOverlays(ctx, width, height, data);
   }
 
-  private getBackdropColor(tod: TimeOfDay): string {
+  private getBackdropColors(tod: TimeOfDay): [string, string] {
     switch (tod) {
       case 'midnight':
-        return '#0a101d';
+        return ['#060b16', '#101a2e'];
       case 'night':
-        return '#101829';
+        return ['#0a1222', '#17233b'];
       case 'dawn':
-        return '#2b2220';
+        return ['#261b1c', '#3e2920'];
       case 'dusk':
-        return '#271a18';
+        return ['#241517', '#3b211a'];
       case 'day':
-        return '#2e261d';
+        return ['#2d2318', '#423322'];
     }
-  }
-
-  private hash(x: number, y: number): number {
-    const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
-    return n - Math.floor(n);
   }
 
   private drawIsoDiamond(
@@ -220,63 +189,125 @@ export class IsometricRenderer {
     for (let y = 0; y < level.height; y++) {
       for (let x = 0; x < level.width; x++) {
         const tile = level.tiles[y][x];
-        const pal = TILE_PALETTES[tile];
-        const h = this.hash(x, y);
+        const top = worldToScreen(x, y, 0);
 
-        this.drawIsoDiamond(ctx, x, y, 0, 1);
-        ctx.fillStyle = (x + y) % 2 === 0 ? pal.base : pal.alt;
-        ctx.fill();
-        ctx.strokeStyle = pal.stroke;
-        ctx.lineWidth = 0.8;
-        ctx.stroke();
-
-        // Rich procedural ground detailing
-        const c = worldToScreen(x + 0.5, y + 0.5, 0);
         if (tile === 'water' || tile === 'shallow') {
-          const wave = Math.sin(time * 2.4 + x * 1.1 + y * 0.9) * 3;
-          ctx.strokeStyle = tile === 'water' ? 'rgba(170,230,245,0.34)' : 'rgba(220,245,245,0.38)';
-          ctx.lineWidth = 1.4;
-          ctx.beginPath();
-          ctx.moveTo(c.x - 14 + wave, c.y - 2);
-          ctx.quadraticCurveTo(c.x + wave, c.y - 6, c.x + 14 + wave, c.y - 2);
-          ctx.stroke();
-        } else if (tile === 'cobble') {
-          ctx.strokeStyle = 'rgba(55,46,35,0.24)';
-          ctx.lineWidth = 0.9;
-          ctx.beginPath();
-          ctx.moveTo(c.x - 16, c.y);
-          ctx.lineTo(c.x + 16, c.y);
-          ctx.moveTo(c.x, c.y - 8);
-          ctx.lineTo(c.x, c.y + 8);
-          ctx.stroke();
-        } else if (tile === 'stone_floor') {
-          if (h > 0.35) {
-            ctx.strokeStyle = 'rgba(255,240,205,0.18)';
-            ctx.lineWidth = 1;
-            this.drawIsoDiamond(ctx, x + 0.16, y + 0.16, 0, 0.68);
-            ctx.stroke();
+          this.drawAnimatedWaterTile(ctx, x, y, tile === 'shallow', time);
+          continue;
+        }
+
+        // Elevated tiles still draw a sand/dirt ground base beneath them so zero seams ever appear
+        const baseType =
+          tile === 'wall' || tile === 'low_wall' || tile === 'cliff' ? 'dirt' : tile;
+        const sprite = this.atlas.getTileSprite(baseType, x, y);
+        ctx.drawImage(sprite.img, top.x - sprite.ax, top.y - sprite.ay);
+
+        // Soft cast shadow from north-west adjacent wall/cliff onto walkable ground
+        if (baseType === tile) {
+          const nwWall =
+            (x > 0 && (level.tiles[y][x - 1] === 'wall' || level.tiles[y][x - 1] === 'cliff')) ||
+            (y > 0 && (level.tiles[y - 1][x] === 'wall' || level.tiles[y - 1][x] === 'cliff'));
+          if (nwWall) {
+            this.drawIsoDiamond(ctx, x, y, 0, 1);
+            ctx.fillStyle = 'rgba(12, 8, 4, 0.16)';
+            ctx.fill();
           }
-        } else if (tile === 'carpet') {
-          ctx.strokeStyle = 'rgba(235,190,95,0.45)';
-          ctx.lineWidth = 1.2;
-          this.drawIsoDiamond(ctx, x + 0.18, y + 0.18, 0, 0.64);
-          ctx.stroke();
-        } else if (tile === 'grass' && h > 0.55) {
-          ctx.strokeStyle = 'rgba(155,186,95,0.45)';
-          ctx.lineWidth = 1.2;
-          ctx.beginPath();
-          ctx.moveTo(c.x - 6, c.y + 3);
-          ctx.lineTo(c.x - 8, c.y - 4);
-          ctx.moveTo(c.x + 4, c.y + 4);
-          ctx.lineTo(c.x + 6, c.y - 3);
-          ctx.stroke();
-        } else if (tile === 'sand' && h > 0.68) {
-          ctx.fillStyle = 'rgba(130,90,46,0.18)';
-          ctx.beginPath();
-          ctx.ellipse(c.x + (h - 0.8) * 20, c.y, 7, 3, 0, 0, Math.PI * 2);
-          ctx.fill();
         }
       }
+    }
+  }
+
+  private drawAnimatedWaterTile(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    shallow: boolean,
+    time: number
+  ): void {
+    const c = worldToScreen(x + 0.5, y + 0.5, 0);
+    this.drawIsoDiamond(ctx, x, y, 0, 1);
+    const g = ctx.createLinearGradient(c.x - 30, c.y - 14, c.x + 30, c.y + 14);
+    if (shallow) {
+      g.addColorStop(0, '#629ca1');
+      g.addColorStop(0.5, '#4e8a90');
+      g.addColorStop(1, '#3e777e');
+    } else {
+      g.addColorStop(0, '#2a7488');
+      g.addColorStop(0.5, '#1e5d70');
+      g.addColorStop(1, '#16495a');
+    }
+    ctx.fillStyle = g;
+    ctx.fill();
+
+    // Specular animated caustics & shoreline shimmer
+    const wave = Math.sin(time * 2.6 + x * 1.3 + y * 0.8) * 4;
+    const wave2 = Math.cos(time * 2.1 + x * 0.7 - y * 1.1) * 3;
+    ctx.strokeStyle = shallow ? 'rgba(225, 248, 250, 0.45)' : 'rgba(160, 232, 248, 0.36)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(c.x - 16 + wave, c.y - 3);
+    ctx.quadraticCurveTo(c.x + wave * 0.5, c.y - 7, c.x + 15 + wave, c.y - 2);
+    ctx.moveTo(c.x - 10 + wave2, c.y + 6);
+    ctx.quadraticCurveTo(c.x + 2 + wave2, c.y + 3, c.x + 12 + wave2, c.y + 7);
+    ctx.stroke();
+
+    if (shallow) {
+      // Stepping stones hint so players immediately recognize wadeable ford!
+      ctx.fillStyle = 'rgba(205, 190, 160, 0.45)';
+      ctx.beginPath();
+      ctx.ellipse(c.x - 8, c.y + 1, 6, 3, 0.2, 0, Math.PI * 2);
+      ctx.ellipse(c.x + 9, c.y - 3, 5, 2.6, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  private drawFootprints(ctx: CanvasRenderingContext2D, footprints: Footprint[]): void {
+    for (const fp of footprints) {
+      const alpha = Math.max(0, (1 - fp.age / fp.maxAge) * 0.48);
+      const pos = worldToScreen(fp.x, fp.y, 0.01);
+      ctx.save();
+      ctx.translate(pos.x, pos.y);
+      ctx.rotate(fp.facing - Math.PI * 0.25);
+      ctx.fillStyle = `rgba(52, 34, 18, ${alpha})`;
+      ctx.beginPath();
+      ctx.ellipse(-3, -2, 3.2, 1.6, 0, 0, Math.PI * 2);
+      ctx.ellipse(3, 2, 3.2, 1.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  private drawPatrolRoutes(ctx: CanvasRenderingContext2D, data: RenderContextData): void {
+    const { enemies, hoveredEnemyId, eagleEyeActive, time } = data;
+    for (const e of enemies) {
+      if (e.state === 'bound' || e.state === 'hidden') continue;
+      if (e.waypoints.length < 2) continue;
+      if (!(e.pinnedCone || e.id === hoveredEnemyId || eagleEyeActive)) continue;
+
+      ctx.save();
+      ctx.beginPath();
+      e.waypoints.forEach((wp, idx) => {
+        const p = worldToScreen(wp.x, wp.y, 0.04);
+        if (idx === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      });
+      const first = worldToScreen(e.waypoints[0].x, e.waypoints[0].y, 0.04);
+      ctx.lineTo(first.x, first.y);
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.52)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 6]);
+      ctx.lineDashOffset = -time * 14;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (const wp of e.waypoints) {
+        const p = worldToScreen(wp.x, wp.y, 0.04);
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.78)';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
   }
 
@@ -287,7 +318,7 @@ export class IsometricRenderer {
       if (p.type === 'extraction' || p.type === 'objective') {
         if (p.triggered) continue;
         const pos = worldToScreen(p.x, p.y, 0.02);
-        const pulse = 0.85 + Math.sin(time * 3.5) * 0.15;
+        const pulse = 0.88 + Math.sin(time * 3.5) * 0.12;
         const r = (p.radius ?? 1.25) * TILE_W * 0.42;
         ctx.save();
         ctx.translate(pos.x, pos.y);
@@ -295,24 +326,29 @@ export class IsometricRenderer {
         ctx.beginPath();
         ctx.arc(0, 0, r * pulse, 0, Math.PI * 2);
         ctx.fillStyle =
-          p.type === 'extraction' ? 'rgba(56, 189, 248, 0.18)' : 'rgba(245, 194, 73, 0.22)';
+          p.type === 'extraction' ? 'rgba(56, 189, 248, 0.22)' : 'rgba(245, 194, 73, 0.24)';
         ctx.fill();
         ctx.lineWidth = 2.6;
         ctx.strokeStyle = p.type === 'extraction' ? '#38bdf8' : '#f5c249';
-        ctx.setLineDash([7, 5]);
+        ctx.setLineDash([8, 5]);
+        ctx.lineDashOffset = -time * 12;
         ctx.stroke();
         ctx.restore();
+
+        if (p.type === 'extraction') {
+          this.drawFloatingTag(ctx, pos.x, pos.y - 24, `★ ${p.label ?? 'Extração'}`, '#7dd3fc');
+        }
       } else if (p.type === 'snare' && !p.triggered) {
         const pos = worldToScreen(p.x, p.y, 0.02);
         ctx.save();
         ctx.translate(pos.x, pos.y);
         ctx.scale(1, 0.5);
         ctx.strokeStyle = '#e5c07b';
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = 2.4;
         ctx.beginPath();
-        ctx.arc(0, 0, 18, 0, Math.PI * 2);
+        ctx.arc(0, 0, 19, 0, Math.PI * 2);
         ctx.stroke();
-        ctx.strokeStyle = 'rgba(229,192,123,0.45)';
+        ctx.strokeStyle = 'rgba(229,192,123,0.5)';
         ctx.beginPath();
         ctx.moveTo(-14, 0);
         ctx.lineTo(14, 0);
@@ -326,15 +362,14 @@ export class IsometricRenderer {
         ctx.translate(pos.x, pos.y);
         ctx.scale(1, 0.5);
         ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 2.4;
+        ctx.lineWidth = 2.6;
         ctx.beginPath();
-        ctx.arc(0, 0, 28, 0, Math.PI * 2);
+        ctx.arc(0, 0, 30, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
       }
     }
 
-    // Expanding sound ripples (Desperados noise visualization!)
     for (const r of ripples) {
       const pos = worldToScreen(r.x, r.y, 0.03);
       const alpha = Math.max(0, 1 - r.age / r.duration);
@@ -345,13 +380,13 @@ export class IsometricRenderer {
       ctx.beginPath();
       ctx.arc(0, 0, pxR, 0, Math.PI * 2);
       ctx.strokeStyle = r.color;
-      ctx.globalAlpha = alpha * 0.85;
-      ctx.lineWidth = 3;
+      ctx.globalAlpha = alpha * 0.88;
+      ctx.lineWidth = 3.2;
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(0, 0, pxR * 0.72, 0, Math.PI * 2);
-      ctx.globalAlpha = alpha * 0.4;
-      ctx.lineWidth = 1.5;
+      ctx.arc(0, 0, pxR * 0.7, 0, Math.PI * 2);
+      ctx.globalAlpha = alpha * 0.42;
+      ctx.lineWidth = 1.6;
       ctx.stroke();
       ctx.restore();
     }
@@ -410,35 +445,32 @@ export class IsometricRenderer {
         (enemy.state === 'suspicious' || enemy.state === 'investigating' || enemy.suspicion > 0.15);
 
       const strokeColor = isRed
-        ? 'rgba(248, 113, 113, 0.88)'
+        ? 'rgba(248, 113, 113, 0.9)'
         : isYellow
-        ? 'rgba(250, 204, 21, 0.85)'
-        : 'rgba(74, 222, 128, 0.75)';
+        ? 'rgba(250, 204, 21, 0.88)'
+        : 'rgba(74, 222, 128, 0.8)';
       const innerFill = isRed
         ? 'rgba(239, 68, 68, 0.34)'
         : isYellow
         ? 'rgba(234, 179, 8, 0.30)'
-        : 'rgba(34, 197, 94, 0.24)';
+        : 'rgba(34, 197, 94, 0.25)';
       const outerPattern = isRed
         ? this.stripePatternRed
         : isYellow
         ? this.stripePatternYellow
         : this.stripePatternGreen;
 
-      // Outer striped cone (safe when crouching!)
       this.traceWorldPoly(ctx, outerPoly);
       ctx.fillStyle = outerPattern ?? innerFill;
       ctx.fill();
       ctx.strokeStyle = strokeColor;
-      ctx.lineWidth = enemy.pinnedCone || enemy.id === hoveredEnemyId ? 2.1 : 1.3;
+      ctx.lineWidth = enemy.pinnedCone || enemy.id === hoveredEnemyId ? 2.2 : 1.4;
       ctx.stroke();
 
-      // Inner solid cone (instant danger even if crouched)
       this.traceWorldPoly(ctx, innerPoly);
       ctx.fillStyle = innerFill;
       ctx.fill();
 
-      // Suspicion fill wave expanding outward from guard
       if (enemy.suspicion > 0.05 && !isRed) {
         const suspPoly = computeVisionPolygon(
           collisionCtx,
@@ -450,7 +482,7 @@ export class IsometricRenderer {
           false
         );
         this.traceWorldPoly(ctx, suspPoly);
-        ctx.fillStyle = 'rgba(245, 158, 11, 0.35)';
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.36)';
         ctx.fill();
       }
     }
@@ -474,60 +506,60 @@ export class IsometricRenderer {
       if (!hero.alive) continue;
       const def = HERO_DEFS[hero.id];
 
-      // Active movement path
       if (hero.path.length > 0 && hero.selected) {
         ctx.save();
         ctx.beginPath();
-        const start = worldToScreen(hero.x, hero.y, 0.06);
+        const start = worldToScreen(hero.x, hero.y, 0.08);
         ctx.moveTo(start.x, start.y);
         for (const pt of hero.path) {
-          const sp = worldToScreen(pt.x, pt.y, 0.06);
+          const sp = worldToScreen(pt.x, pt.y, 0.08);
           ctx.lineTo(sp.x, sp.y);
         }
-        ctx.strokeStyle = hero.crouching ? 'rgba(134, 239, 172, 0.72)' : 'rgba(250, 204, 21, 0.78)';
-        ctx.lineWidth = 2.2;
-        ctx.setLineDash([6, 5]);
-        ctx.lineDashOffset = -time * 18;
+        ctx.strokeStyle = hero.crouching ? 'rgba(134, 239, 172, 0.85)' : 'rgba(250, 204, 21, 0.88)';
+        ctx.lineWidth = 2.6;
+        ctx.setLineDash([7, 5]);
+        ctx.lineDashOffset = -time * 20;
         ctx.stroke();
 
-        const last = worldToScreen(hero.path[hero.path.length - 1].x, hero.path[hero.path.length - 1].y, 0.06);
+        const last = worldToScreen(hero.path[hero.path.length - 1].x, hero.path[hero.path.length - 1].y, 0.08);
         ctx.setLineDash([]);
         ctx.beginPath();
-        ctx.arc(last.x, last.y, 4.5, 0, Math.PI * 2);
+        ctx.arc(last.x, last.y, 5.2, 0, Math.PI * 2);
         ctx.fillStyle = def.accentColor;
         ctx.fill();
+        ctx.strokeStyle = '#140f09';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
         ctx.restore();
       }
 
-      // Queued Showdown / Coordinated Plan line
       if (hero.plannedAction) {
         const plan = hero.plannedAction;
-        const from = worldToScreen(hero.x, hero.y, 0.14);
-        const to = worldToScreen(plan.targetPos.x, plan.targetPos.y, 0.14);
+        const from = worldToScreen(hero.x, hero.y, 0.16);
+        const to = worldToScreen(plan.targetPos.x, plan.targetPos.y, 0.16);
         ctx.save();
         ctx.beginPath();
         const midX = (from.x + to.x) * 0.5;
-        const midY = (from.y + to.y) * 0.5 - 24;
+        const midY = (from.y + to.y) * 0.5 - 28;
         ctx.moveTo(from.x, from.y);
         ctx.quadraticCurveTo(midX, midY, to.x, to.y);
-        ctx.strokeStyle = tacticalMode ? '#fbbf24' : 'rgba(251, 191, 36, 0.65)';
-        ctx.lineWidth = 3.2;
+        ctx.strokeStyle = tacticalMode ? '#fde047' : 'rgba(251, 191, 36, 0.72)';
+        ctx.lineWidth = 3.5;
         ctx.setLineDash([8, 6]);
-        ctx.lineDashOffset = -time * 28;
+        ctx.lineDashOffset = -time * 30;
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Target badge
         ctx.beginPath();
-        ctx.arc(to.x, to.y, 13, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(24, 18, 12, 0.9)';
+        ctx.arc(to.x, to.y, 14, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(20, 14, 9, 0.94)';
         ctx.fill();
         ctx.strokeStyle = def.accentColor;
         ctx.lineWidth = 2.5;
         ctx.stroke();
 
         ctx.fillStyle = '#fef3c7';
-        ctx.font = 'bold 12px Inter, sans-serif';
+        ctx.font = 'bold 13px Inter, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         const icon = plan.skillSlot ? def.skills[plan.skillSlot].icon : plan.type === 'interact' ? '★' : '➔';
@@ -541,20 +573,19 @@ export class IsometricRenderer {
     const { level, props, heroes, enemies, time, hoveredEnemyId, hoveredPropId } = data;
     const items: Array<{ depth: number; draw: () => void }> = [];
 
-    // Elevated tiles (walls, cliffs, low_walls)
     for (let y = 0; y < level.height; y++) {
       for (let x = 0; x < level.width; x++) {
         const tile = level.tiles[y][x];
-        const pal = TILE_PALETTES[tile];
-        if (!pal.elev) continue;
+        if (tile !== 'wall' && tile !== 'low_wall' && tile !== 'cliff') continue;
+        const top = worldToScreen(x, y, 0);
+        const sprite = this.atlas.getTileSprite(tile, x, y);
         items.push({
           depth: x + y + 0.5,
-          draw: () => this.drawElevatedTile(ctx, x, y, tile, pal.elev!),
+          draw: () => ctx.drawImage(sprite.img, top.x - sprite.ax, top.y - sprite.ay),
         });
       }
     }
 
-    // Props
     for (const p of props) {
       if (p.type === 'extraction' || p.type === 'snare') continue;
       items.push({
@@ -563,7 +594,6 @@ export class IsometricRenderer {
       });
     }
 
-    // Enemies
     for (const e of enemies) {
       if (e.state === 'hidden' || e.carriedByHeroId) continue;
       items.push({
@@ -572,7 +602,6 @@ export class IsometricRenderer {
       });
     }
 
-    // Heroes
     for (const h of heroes) {
       if (!h.alive) continue;
       items.push({
@@ -585,73 +614,6 @@ export class IsometricRenderer {
     for (const it of items) {
       it.draw();
     }
-  }
-
-  private drawElevatedTile(
-    ctx: CanvasRenderingContext2D,
-    tx: number,
-    ty: number,
-    tile: TileType,
-    elev: number
-  ): void {
-    const pal = TILE_PALETTES[tile];
-    const topN = worldToScreen(tx, ty, elev);
-    const topE = worldToScreen(tx + 1, ty, elev);
-    const topS = worldToScreen(tx + 1, ty + 1, elev);
-    const topW = worldToScreen(tx, ty + 1, elev);
-    const botE = worldToScreen(tx + 1, ty, 0);
-    const botS = worldToScreen(tx + 1, ty + 1, 0);
-    const botW = worldToScreen(tx, ty + 1, 0);
-
-    // Left face (W -> S)
-    ctx.beginPath();
-    ctx.moveTo(topW.x, topW.y);
-    ctx.lineTo(topS.x, topS.y);
-    ctx.lineTo(botS.x, botS.y);
-    ctx.lineTo(botW.x, botW.y);
-    ctx.closePath();
-    ctx.fillStyle = pal.left!;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(28,20,12,0.42)';
-    ctx.lineWidth = 0.9;
-    ctx.stroke();
-
-    // Right face (S -> E)
-    ctx.beginPath();
-    ctx.moveTo(topS.x, topS.y);
-    ctx.lineTo(topE.x, topE.y);
-    ctx.lineTo(botE.x, botE.y);
-    ctx.lineTo(botS.x, botS.y);
-    ctx.closePath();
-    ctx.fillStyle = pal.right!;
-    ctx.fill();
-    ctx.stroke();
-
-    // Stone masonry / strata highlight line
-    if (tile === 'wall' || tile === 'cliff') {
-      const midElev = elev * 0.52;
-      const mW = worldToScreen(tx, ty + 1, midElev);
-      const mS = worldToScreen(tx + 1, ty + 1, midElev);
-      const mE = worldToScreen(tx + 1, ty, midElev);
-      ctx.strokeStyle = tile === 'cliff' ? 'rgba(60,36,18,0.35)' : 'rgba(235,220,190,0.22)';
-      ctx.beginPath();
-      ctx.moveTo(mW.x, mW.y);
-      ctx.lineTo(mS.x, mS.y);
-      ctx.lineTo(mE.x, mE.y);
-      ctx.stroke();
-    }
-
-    // Top face
-    ctx.beginPath();
-    ctx.moveTo(topN.x, topN.y);
-    ctx.lineTo(topE.x, topE.y);
-    ctx.lineTo(topS.x, topS.y);
-    ctx.lineTo(topW.x, topW.y);
-    ctx.closePath();
-    ctx.fillStyle = pal.top!;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,244,218,0.28)';
-    ctx.stroke();
   }
 
   private drawIsoBox(
@@ -680,13 +642,12 @@ export class IsometricRenderer {
     const bS = worldToScreen(x1, y1, baseZ);
     const bW = worldToScreen(x0, y1, baseZ);
 
-    // Shadow on ground
     if (baseZ === 0) {
-      ctx.fillStyle = 'rgba(0,0,0,0.24)';
+      ctx.fillStyle = 'rgba(0,0,0,0.28)';
       ctx.beginPath();
-      ctx.moveTo(bW.x + 6, bW.y + 4);
-      ctx.lineTo(bS.x + 12, bS.y + 6);
-      ctx.lineTo(bE.x + 16, bE.y + 3);
+      ctx.moveTo(bW.x + 8, bW.y + 5);
+      ctx.lineTo(bS.x + 15, bS.y + 7);
+      ctx.lineTo(bE.x + 20, bE.y + 4);
       ctx.lineTo(bE.x, bE.y);
       ctx.lineTo(bS.x, bS.y);
       ctx.lineTo(bW.x, bW.y);
@@ -694,7 +655,6 @@ export class IsometricRenderer {
       ctx.fill();
     }
 
-    // Left face
     ctx.beginPath();
     ctx.moveTo(tW.x, tW.y);
     ctx.lineTo(tS.x, tS.y);
@@ -703,11 +663,10 @@ export class IsometricRenderer {
     ctx.closePath();
     ctx.fillStyle = leftColor;
     ctx.fill();
-    ctx.strokeStyle = 'rgba(28,20,12,0.45)';
+    ctx.strokeStyle = 'rgba(28,20,12,0.48)';
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Right face
     ctx.beginPath();
     ctx.moveTo(tS.x, tS.y);
     ctx.lineTo(tE.x, tE.y);
@@ -718,7 +677,6 @@ export class IsometricRenderer {
     ctx.fill();
     ctx.stroke();
 
-    // Top face
     ctx.beginPath();
     ctx.moveTo(tN.x, tN.y);
     ctx.lineTo(tE.x, tE.y);
@@ -727,7 +685,7 @@ export class IsometricRenderer {
     ctx.closePath();
     ctx.fillStyle = topColor;
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255,245,220,0.3)';
+    ctx.strokeStyle = 'rgba(255,245,220,0.34)';
     ctx.stroke();
   }
 
@@ -739,21 +697,61 @@ export class IsometricRenderer {
         const w = p.w ?? 2.2;
         const h = p.h ?? 2.2;
         const zh = p.height ?? 2.4;
-        this.drawIsoBox(ctx, p.x, p.y, w, h, zh, '#d6c4a5', '#b9a382', '#8f7b5e');
-        // Parapet roof edge
-        this.drawIsoBox(ctx, p.x, p.y, w * 0.86, h * 0.86, 0.14, '#ab987a', '#968265', '#78664e', zh);
-        // Warm doorway & lit window on front faces
-        const door = worldToScreen(p.x + w * 0.1, p.y + h * 0.5, 0.55);
-        ctx.fillStyle = '#3b2616';
+        this.drawIsoBox(ctx, p.x, p.y, w, h, zh, '#dfd0b4', '#c2ab88', '#968062');
+        this.drawIsoBox(ctx, p.x, p.y, w * 0.88, h * 0.88, 0.16, '#b8a282', '#9e896b', '#7d6b52', zh);
+
+        // Exposed Iron-Age Judean cedar roof beam ends along right eaves
+        for (let i = -1; i <= 1; i++) {
+          const bm = worldToScreen(p.x + w * 0.5, p.y + i * h * 0.28, zh - 0.18);
+          ctx.fillStyle = '#5c3c22';
+          ctx.fillRect(bm.x - 1, bm.y - 2, 7, 4);
+        }
+
+        // Woven linen rooftop pergola canopy
+        const p1 = worldToScreen(p.x - w * 0.28, p.y - h * 0.25, zh + 0.55);
+        const p2 = worldToScreen(p.x + w * 0.24, p.y - h * 0.25, zh + 0.55);
+        const p3 = worldToScreen(p.x + w * 0.24, p.y + h * 0.15, zh + 0.45);
+        const p4 = worldToScreen(p.x - w * 0.28, p.y + h * 0.15, zh + 0.45);
+        ctx.fillStyle = 'rgba(166, 98, 56, 0.82)';
         ctx.beginPath();
-        ctx.roundRect(door.x - 9, door.y - 12, 16, 24, [8, 8, 0, 0]);
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.lineTo(p3.x, p3.y);
+        ctx.lineTo(p4.x, p4.y);
+        ctx.closePath();
         ctx.fill();
-        const win = worldToScreen(p.x + w * 0.5, p.y + h * 0.05, 1.35);
-        ctx.fillStyle = '#f5b841';
-        ctx.fillRect(win.x - 6, win.y - 6, 11, 11);
+        ctx.strokeStyle = '#5c3c22';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        // Arched wooden doorway with bronze studs
+        const door = worldToScreen(p.x + w * 0.12, p.y + h * 0.5, 0.55);
+        ctx.fillStyle = '#3f2614';
+        ctx.beginPath();
+        ctx.roundRect(door.x - 10, door.y - 14, 18, 26, [9, 9, 0, 0]);
+        ctx.fill();
+        ctx.strokeStyle = '#735334';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        // Warm lit shuttered window + subtle light spill
+        const win = worldToScreen(p.x + w * 0.5, p.y + h * 0.05, 1.38);
+        const wg = ctx.createRadialGradient(win.x, win.y, 1, win.x, win.y, 20);
+        wg.addColorStop(0, 'rgba(255, 208, 92, 0.5)');
+        wg.addColorStop(1, 'rgba(255, 170, 50, 0)');
+        ctx.fillStyle = wg;
+        ctx.beginPath();
+        ctx.arc(win.x, win.y, 20, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fbbf24';
+        ctx.fillRect(win.x - 6, win.y - 6, 12, 12);
         ctx.strokeStyle = '#4a321a';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(win.x - 6, win.y - 6, 11, 11);
+        ctx.lineWidth = 1.6;
+        ctx.strokeRect(win.x - 6, win.y - 6, 12, 12);
+        ctx.beginPath();
+        ctx.moveTo(win.x, win.y - 6);
+        ctx.lineTo(win.x, win.y + 6);
+        ctx.stroke();
         break;
       }
 
@@ -761,29 +759,52 @@ export class IsometricRenderer {
         const w = p.w ?? 1.9;
         const h = p.h ?? 1.7;
         const mainColor = p.color ?? '#9d3b2c';
-        const darkColor = '#5d231b';
-        const peak = worldToScreen(p.x, p.y, 2.05);
-        const cN = worldToScreen(p.x - w * 0.5, p.y - h * 0.5, 0.35);
-        const cE = worldToScreen(p.x + w * 0.5, p.y - h * 0.5, 0.35);
-        const cS = worldToScreen(p.x + w * 0.5, p.y + h * 0.5, 0.35);
-        const cW = worldToScreen(p.x - w * 0.5, p.y + h * 0.5, 0.35);
+        const darkColor = '#4f1e17';
+        const peak = worldToScreen(p.x, p.y, 2.15);
+        const cN = worldToScreen(p.x - w * 0.5, p.y - h * 0.5, 0.38);
+        const cE = worldToScreen(p.x + w * 0.5, p.y - h * 0.5, 0.38);
+        const cS = worldToScreen(p.x + w * 0.5, p.y + h * 0.5, 0.38);
+        const cW = worldToScreen(p.x - w * 0.5, p.y + h * 0.5, 0.38);
         const bS = worldToScreen(p.x + w * 0.5, p.y + h * 0.5, 0);
         const bW = worldToScreen(p.x - w * 0.5, p.y + h * 0.5, 0);
         const bE = worldToScreen(p.x + w * 0.5, p.y - h * 0.5, 0);
 
         // Ground shadow
-        ctx.fillStyle = 'rgba(0,0,0,0.25)';
+        ctx.fillStyle = 'rgba(0,0,0,0.3)';
         ctx.beginPath();
-        ctx.ellipse(pos.x + 8, pos.y + 4, w * 26, h * 13, 0, 0, Math.PI * 2);
+        ctx.ellipse(pos.x + 10, pos.y + 5, w * 28, h * 14, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        // Tent lower skirting
-        ctx.fillStyle = '#d9c8aa';
+        // Taut guy-ropes to wooden stakes
+        ctx.strokeStyle = 'rgba(218, 198, 158, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cW.x, cW.y);
+        ctx.lineTo(bW.x - 10, bW.y + 4);
+        ctx.moveTo(cE.x, cE.y);
+        ctx.lineTo(bE.x + 10, bE.y + 4);
+        ctx.moveTo(cS.x, cS.y);
+        ctx.lineTo(bS.x, bS.y + 9);
+        ctx.stroke();
+
+        // Skirting walls + dark tent entrance flap
+        ctx.fillStyle = '#ddd0b4';
         ctx.beginPath();
         ctx.moveTo(cW.x, cW.y);
         ctx.lineTo(cS.x, cS.y);
         ctx.lineTo(bS.x, bS.y);
         ctx.lineTo(bW.x, bW.y);
+        ctx.closePath();
+        ctx.fill();
+
+        // Open dark doorway triangle on front-left wall
+        const midFrontTop = { x: (cW.x + cS.x) * 0.5, y: (cW.y + cS.y) * 0.5 };
+        const midFrontBot = { x: (bW.x + bS.x) * 0.5, y: (bW.y + bS.y) * 0.5 };
+        ctx.fillStyle = '#1f1510';
+        ctx.beginPath();
+        ctx.moveTo(midFrontTop.x, midFrontTop.y - 2);
+        ctx.lineTo(midFrontBot.x - 8, midFrontBot.y - 2);
+        ctx.lineTo(midFrontBot.x + 8, midFrontBot.y + 3);
         ctx.closePath();
         ctx.fill();
 
@@ -796,7 +817,7 @@ export class IsometricRenderer {
         ctx.closePath();
         ctx.fill();
 
-        // Pitched woven canopy triangles
+        // Pitched woven canopy with gold stripe ribs
         const faces = [
           { pts: [peak, cN, cW], col: mainColor },
           { pts: [peak, cN, cE], col: darkColor },
@@ -811,47 +832,63 @@ export class IsometricRenderer {
           ctx.closePath();
           ctx.fillStyle = f.col;
           ctx.fill();
-          ctx.strokeStyle = 'rgba(240,210,140,0.35)';
-          ctx.lineWidth = 1;
+          ctx.strokeStyle = 'rgba(245, 212, 130, 0.42)';
+          ctx.lineWidth = 1.2;
           ctx.stroke();
         }
-        // Banner finial
+
+        // Fluttering gold pennant
         ctx.strokeStyle = '#6b4c28';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
         ctx.moveTo(peak.x, peak.y);
-        ctx.lineTo(peak.x, peak.y - 16);
+        ctx.lineTo(peak.x, peak.y - 18);
         ctx.stroke();
-        const flutter = Math.sin(time * 4 + p.x) * 3;
-        ctx.fillStyle = '#e6b84c';
+        const flutter = Math.sin(time * 4.5 + p.x) * 3.5;
+        ctx.fillStyle = '#eab308';
         ctx.beginPath();
-        ctx.moveTo(peak.x, peak.y - 16);
-        ctx.lineTo(peak.x + 14, peak.y - 13 + flutter);
-        ctx.lineTo(peak.x, peak.y - 9);
+        ctx.moveTo(peak.x, peak.y - 18);
+        ctx.lineTo(peak.x + 16, peak.y - 15 + flutter);
+        ctx.lineTo(peak.x, peak.y - 10);
         ctx.closePath();
         ctx.fill();
         break;
       }
 
       case 'watchtower': {
-        this.drawIsoBox(ctx, p.x, p.y, 1.3, 1.3, 2.9, '#9e784c', '#7a5a36', '#5c4226');
-        this.drawIsoBox(ctx, p.x, p.y, 1.55, 1.55, 0.35, '#b68e5e', '#8b6840', '#694d2c', 2.9);
+        this.drawIsoBox(ctx, p.x, p.y, 1.35, 1.35, 2.85, '#a88152', '#82603a', '#604528');
+        // Timber cross-braces
+        const tl = worldToScreen(p.x - 0.65, p.y + 0.65, 2.4);
+        const br = worldToScreen(p.x + 0.65, p.y + 0.65, 0.2);
+        const tr = worldToScreen(p.x + 0.65, p.y + 0.65, 2.4);
+        const bl = worldToScreen(p.x - 0.65, p.y + 0.65, 0.2);
+        ctx.strokeStyle = '#473019';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(tl.x, tl.y);
+        ctx.lineTo(br.x, br.y);
+        ctx.moveTo(tr.x, tr.y);
+        ctx.lineTo(bl.x, bl.y);
+        ctx.stroke();
+        // Top lookout parapet platform
+        this.drawIsoBox(ctx, p.x, p.y, 1.65, 1.65, 0.42, '#c49b68', '#967146', '#6e5130', 2.85);
         break;
       }
 
       case 'bush': {
-        const sway = Math.sin(time * 2.1 + p.x * 1.7) * 1.6;
-        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+        const sway = Math.sin(time * 2.1 + p.x * 1.7) * 1.8;
+        ctx.fillStyle = 'rgba(0,0,0,0.26)';
         ctx.beginPath();
-        ctx.ellipse(pos.x, pos.y + 4, 24, 12, 0, 0, Math.PI * 2);
+        ctx.ellipse(pos.x, pos.y + 4, 25, 12.5, 0, 0, Math.PI * 2);
         ctx.fill();
 
         const blobs = [
-          { dx: -11, dy: -6, r: 12, c: '#3f5a2d' },
-          { dx: 10, dy: -5, r: 11, c: '#4a6835' },
-          { dx: 0, dy: -12, r: 13, c: '#5d7c42' },
-          { dx: -4, dy: -3, r: 10, c: '#4d6b36' },
-          { dx: 6, dy: -9, r: 9, c: '#6c8d4d' },
+          { dx: -12, dy: -6, r: 12, c: '#324a23' },
+          { dx: 11, dy: -5, r: 11.5, c: '#3f5b2d' },
+          { dx: 0, dy: -13, r: 13.5, c: '#54733c' },
+          { dx: -5, dy: -3, r: 10.5, c: '#486633' },
+          { dx: 6, dy: -10, r: 9.5, c: '#6e904d' },
+          { dx: -2, dy: -16, r: 7.5, c: '#81a45c' },
         ];
         for (const b of blobs) {
           ctx.fillStyle = b.c;
@@ -860,10 +897,7 @@ export class IsometricRenderer {
           ctx.fill();
         }
         if ((p.hiddenBodies ?? 0) > 0) {
-          ctx.fillStyle = '#fde68a';
-          ctx.font = 'bold 10px Inter, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(`(${p.hiddenBodies} oculto)`, pos.x, pos.y - 26);
+          this.drawFloatingTag(ctx, pos.x, pos.y - 30, `${p.hiddenBodies} oculto(s)`, '#fde68a');
         }
         break;
       }
@@ -871,26 +905,27 @@ export class IsometricRenderer {
       case 'tree_olive':
       case 'tree_palm':
       case 'tree_cypress': {
-        const sway = Math.sin(time * 1.8 + p.x) * 2.2;
-        ctx.fillStyle = 'rgba(0,0,0,0.26)';
+        const sway = Math.sin(time * 1.8 + p.x) * 2.4;
+        ctx.fillStyle = 'rgba(0,0,0,0.28)';
         ctx.beginPath();
-        ctx.ellipse(pos.x + 8, pos.y + 4, 26, 13, 0, 0, Math.PI * 2);
+        ctx.ellipse(pos.x + 10, pos.y + 4, 28, 14, 0, 0, Math.PI * 2);
         ctx.fill();
 
         if (p.type === 'tree_olive') {
-          ctx.strokeStyle = '#5e442c';
-          ctx.lineWidth = 7;
+          ctx.strokeStyle = '#5c4128';
+          ctx.lineWidth = 8;
           ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(pos.x, pos.y);
-          ctx.quadraticCurveTo(pos.x - 4, pos.y - 20, pos.x + 2, pos.y - 36);
+          ctx.quadraticCurveTo(pos.x - 5, pos.y - 20, pos.x + 2, pos.y - 38);
           ctx.stroke();
 
           const canopy = [
-            { dx: -14, dy: -40, r: 16, c: '#546b42' },
-            { dx: 14, dy: -38, r: 15, c: '#5f784b' },
-            { dx: 0, dy: -50, r: 18, c: '#708a5a' },
-            { dx: -6, dy: -46, r: 12, c: '#869f6f' },
+            { dx: -16, dy: -41, r: 17, c: '#435934' },
+            { dx: 15, dy: -39, r: 16, c: '#50693f' },
+            { dx: 0, dy: -52, r: 19, c: '#647f4f' },
+            { dx: -8, dy: -49, r: 13, c: '#7e9968' },
+            { dx: 7, dy: -53, r: 11, c: '#92ad7b' },
           ];
           for (const c of canopy) {
             ctx.fillStyle = c.c;
@@ -899,38 +934,50 @@ export class IsometricRenderer {
             ctx.fill();
           }
         } else if (p.type === 'tree_palm') {
-          ctx.strokeStyle = '#7c5b3b';
-          ctx.lineWidth = 6;
+          ctx.strokeStyle = '#7e5c3a';
+          ctx.lineWidth = 6.5;
           ctx.beginPath();
           ctx.moveTo(pos.x, pos.y);
-          ctx.quadraticCurveTo(pos.x + 8, pos.y - 28, pos.x + 4 + sway * 0.6, pos.y - 58);
+          ctx.quadraticCurveTo(pos.x + 9, pos.y - 30, pos.x + 4 + sway * 0.6, pos.y - 62);
           ctx.stroke();
           const topX = pos.x + 4 + sway * 0.6;
-          const topY = pos.y - 58;
-          for (let i = 0; i < 6; i++) {
-            const ang = (i / 6) * Math.PI * 2 + 0.3;
-            ctx.strokeStyle = i % 2 === 0 ? '#4d7c3e' : '#63944e';
-            ctx.lineWidth = 4.5;
+          const topY = pos.y - 62;
+          // Golden date bunches under crown
+          ctx.fillStyle = '#c27829';
+          ctx.beginPath();
+          ctx.arc(topX - 4, topY + 6, 4.5, 0, Math.PI * 2);
+          ctx.arc(topX + 5, topY + 7, 4, 0, Math.PI * 2);
+          ctx.fill();
+          for (let i = 0; i < 7; i++) {
+            const ang = (i / 7) * Math.PI * 2 + 0.25;
+            ctx.strokeStyle = i % 2 === 0 ? '#447536' : '#639b4e';
+            ctx.lineWidth = 4.8;
             ctx.beginPath();
             ctx.moveTo(topX, topY);
             ctx.quadraticCurveTo(
-              topX + Math.cos(ang) * 18,
-              topY + Math.sin(ang) * 8 - 8,
-              topX + Math.cos(ang) * 32 + sway,
-              topY + Math.sin(ang) * 14 + 8
+              topX + Math.cos(ang) * 20,
+              topY + Math.sin(ang) * 8 - 10,
+              topX + Math.cos(ang) * 35 + sway,
+              topY + Math.sin(ang) * 15 + 9
             );
             ctx.stroke();
           }
         } else {
-          // Cypress
           ctx.fillStyle = '#4e3824';
-          ctx.fillRect(pos.x - 3, pos.y - 16, 6, 16);
-          ctx.fillStyle = '#2f4c34';
+          ctx.fillRect(pos.x - 3.5, pos.y - 16, 7, 16);
+          ctx.fillStyle = '#243f29';
           ctx.beginPath();
-          ctx.moveTo(pos.x + sway, pos.y - 68);
-          ctx.quadraticCurveTo(pos.x + 14, pos.y - 34, pos.x + 9, pos.y - 12);
-          ctx.lineTo(pos.x - 9, pos.y - 12);
-          ctx.quadraticCurveTo(pos.x - 14, pos.y - 34, pos.x + sway, pos.y - 68);
+          ctx.moveTo(pos.x + sway, pos.y - 74);
+          ctx.quadraticCurveTo(pos.x + 15, pos.y - 35, pos.x + 10, pos.y - 12);
+          ctx.lineTo(pos.x - 10, pos.y - 12);
+          ctx.quadraticCurveTo(pos.x - 15, pos.y - 35, pos.x + sway, pos.y - 74);
+          ctx.fill();
+          ctx.fillStyle = '#34583b';
+          ctx.beginPath();
+          ctx.moveTo(pos.x - 2 + sway, pos.y - 68);
+          ctx.quadraticCurveTo(pos.x - 8, pos.y - 36, pos.x - 3, pos.y - 14);
+          ctx.lineTo(pos.x + 4, pos.y - 14);
+          ctx.closePath();
           ctx.fill();
         }
         break;
@@ -939,73 +986,70 @@ export class IsometricRenderer {
       case 'brazier':
       case 'campfire': {
         const isCamp = p.type === 'campfire';
-        ctx.fillStyle = 'rgba(0,0,0,0.28)';
+        ctx.fillStyle = 'rgba(0,0,0,0.3)';
         ctx.beginPath();
-        ctx.ellipse(pos.x, pos.y + 3, isCamp ? 20 : 12, isCamp ? 10 : 6, 0, 0, Math.PI * 2);
+        ctx.ellipse(pos.x, pos.y + 3, isCamp ? 22 : 13, isCamp ? 11 : 6.5, 0, 0, Math.PI * 2);
         ctx.fill();
 
         if (isCamp) {
-          // Ring of stones & logs
           ctx.fillStyle = '#5c422c';
-          ctx.fillRect(pos.x - 12, pos.y - 4, 24, 5);
-          ctx.fillStyle = '#75685a';
-          for (let i = 0; i < 7; i++) {
-            const a = (i / 7) * Math.PI * 2;
+          ctx.fillRect(pos.x - 13, pos.y - 4, 26, 5);
+          ctx.fillStyle = '#7c6f60';
+          for (let i = 0; i < 8; i++) {
+            const a = (i / 8) * Math.PI * 2;
             ctx.beginPath();
-            ctx.arc(pos.x + Math.cos(a) * 14, pos.y + Math.sin(a) * 7, 4, 0, Math.PI * 2);
+            ctx.arc(pos.x + Math.cos(a) * 15, pos.y + Math.sin(a) * 7.5, 4.2, 0, Math.PI * 2);
             ctx.fill();
           }
         } else {
-          // Bronze tripod brazier
-          ctx.strokeStyle = '#52402b';
-          ctx.lineWidth = 2.6;
+          ctx.strokeStyle = '#59442b';
+          ctx.lineWidth = 2.8;
           ctx.beginPath();
-          ctx.moveTo(pos.x - 7, pos.y + 2);
-          ctx.lineTo(pos.x, pos.y - 16);
-          ctx.lineTo(pos.x + 7, pos.y + 2);
+          ctx.moveTo(pos.x - 8, pos.y + 2);
+          ctx.lineTo(pos.x, pos.y - 17);
+          ctx.lineTo(pos.x + 8, pos.y + 2);
           ctx.stroke();
-          ctx.fillStyle = '#6e5230';
+          ctx.fillStyle = '#785a34';
           ctx.beginPath();
-          ctx.ellipse(pos.x, pos.y - 17, 10, 5, 0, 0, Math.PI * 2);
+          ctx.ellipse(pos.x, pos.y - 18, 11, 5.5, 0, 0, Math.PI * 2);
           ctx.fill();
+          ctx.strokeStyle = '#c4984c';
+          ctx.lineWidth = 1;
+          ctx.stroke();
         }
 
         if (p.lit !== false) {
-          const flick = Math.sin(time * 13 + p.x * 5) * 3;
-          const fy = isCamp ? pos.y - 6 : pos.y - 20;
-          const sz = isCamp ? 1.45 : 1.0;
+          const flick = Math.sin(time * 13 + p.x * 5) * 3.2;
+          const fy = isCamp ? pos.y - 7 : pos.y - 21;
+          const sz = isCamp ? 1.5 : 1.05;
 
-          // Glow halo
-          const grad = ctx.createRadialGradient(pos.x, fy, 2, pos.x, fy, 32 * sz);
-          grad.addColorStop(0, 'rgba(255, 195, 70, 0.55)');
+          const grad = ctx.createRadialGradient(pos.x, fy, 2, pos.x, fy, 36 * sz);
+          grad.addColorStop(0, 'rgba(255, 200, 75, 0.62)');
           grad.addColorStop(1, 'rgba(255, 120, 20, 0)');
           ctx.fillStyle = grad;
           ctx.beginPath();
-          ctx.arc(pos.x, fy, 32 * sz, 0, Math.PI * 2);
+          ctx.arc(pos.x, fy, 36 * sz, 0, Math.PI * 2);
           ctx.fill();
 
-          // Outer flame
           ctx.fillStyle = '#f97316';
           ctx.beginPath();
           ctx.moveTo(pos.x - 8 * sz, fy + 2);
-          ctx.quadraticCurveTo(pos.x + flick, fy - 24 * sz, pos.x + 8 * sz, fy + 2);
+          ctx.quadraticCurveTo(pos.x + flick, fy - 25 * sz, pos.x + 8 * sz, fy + 2);
           ctx.closePath();
           ctx.fill();
 
-          // Core flame
           ctx.fillStyle = '#fef08a';
           ctx.beginPath();
           ctx.moveTo(pos.x - 4 * sz, fy + 2);
-          ctx.quadraticCurveTo(pos.x - flick * 0.5, fy - 14 * sz, pos.x + 4 * sz, fy + 2);
+          ctx.quadraticCurveTo(pos.x - flick * 0.5, fy - 15 * sz, pos.x + 4 * sz, fy + 2);
           ctx.closePath();
           ctx.fill();
         } else {
-          // Extinguished smoke curl
-          ctx.strokeStyle = 'rgba(190,195,205,0.45)';
+          ctx.strokeStyle = 'rgba(200,205,215,0.48)';
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.moveTo(pos.x, pos.y - 18);
-          ctx.quadraticCurveTo(pos.x + Math.sin(time * 2) * 5, pos.y - 30, pos.x + 2, pos.y - 40);
+          ctx.quadraticCurveTo(pos.x + Math.sin(time * 2.2) * 6, pos.y - 31, pos.x + 2, pos.y - 44);
           ctx.stroke();
         }
         break;
@@ -1013,45 +1057,46 @@ export class IsometricRenderer {
 
       case 'amphora_rack': {
         if (p.triggered) {
-          // Shattered terracotta debris
           ctx.fillStyle = '#a05232';
-          for (let i = 0; i < 6; i++) {
-            const a = i * 1.1;
-            ctx.fillRect(pos.x + Math.cos(a) * 14 - 3, pos.y + Math.sin(a) * 7 - 2, 6, 4);
+          for (let i = 0; i < 7; i++) {
+            const a = i * 0.95;
+            ctx.fillRect(pos.x + Math.cos(a) * 15 - 3, pos.y + Math.sin(a) * 8 - 2, 7, 4);
           }
           break;
         }
-        this.drawIsoBox(ctx, p.x, p.y, 0.9, 0.7, 0.45, '#8c653e', '#6f4f2f', '#543a21');
-        // Three stacked terracotta amphorae
+        this.drawIsoBox(ctx, p.x, p.y, 0.95, 0.72, 0.45, '#8c653e', '#6f4f2f', '#543a21');
         const jars = [
-          { dx: -7, dy: -16 },
-          { dx: 7, dy: -16 },
-          { dx: 0, dy: -26 },
+          { dx: -8, dy: -17 },
+          { dx: 8, dy: -17 },
+          { dx: 0, dy: -28 },
         ];
         for (const j of jars) {
-          ctx.fillStyle = '#c4633c';
+          ctx.fillStyle = '#c8663d';
           ctx.beginPath();
-          ctx.ellipse(pos.x + j.dx, pos.y + j.dy, 6, 8, 0, 0, Math.PI * 2);
+          ctx.ellipse(pos.x + j.dx, pos.y + j.dy, 6.5, 8.5, 0, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = '#75331a';
-          ctx.lineWidth = 1;
+          ctx.strokeStyle = '#6e2d16';
+          ctx.lineWidth = 1.2;
           ctx.stroke();
+          // Ceramic rim highlight
+          ctx.fillStyle = '#e59a6e';
+          ctx.fillRect(pos.x + j.dx - 3, pos.y + j.dy - 9, 6, 2.5);
         }
         if (hovered) {
-          this.drawFloatingTag(ctx, pos.x, pos.y - 42, 'Ânforas (Atirar/Derrubar)', '#fbbf24');
+          this.drawFloatingTag(ctx, pos.x, pos.y - 45, 'Ânforas (Derrubar sobre guardas)', '#fbbf24');
         }
         break;
       }
 
       case 'gate': {
         if (p.open) {
-          this.drawIsoBox(ctx, p.x - 0.45, p.y, 0.25, 0.25, 1.4, '#8b653c', '#6e4e2d', '#543b20');
-          this.drawIsoBox(ctx, p.x + 0.45, p.y, 0.25, 0.25, 1.4, '#8b653c', '#6e4e2d', '#543b20');
+          this.drawIsoBox(ctx, p.x - 0.46, p.y, 0.25, 0.25, 1.45, '#8b653c', '#6e4e2d', '#543b20');
+          this.drawIsoBox(ctx, p.x + 0.46, p.y, 0.25, 0.25, 1.45, '#8b653c', '#6e4e2d', '#543b20');
         } else {
-          this.drawIsoBox(ctx, p.x, p.y, p.w ?? 1.0, p.h ?? 1.0, 1.45, '#8a6239', '#6e4c2a', '#4e351c');
-          ctx.fillStyle = '#d4af37';
+          this.drawIsoBox(ctx, p.x, p.y, p.w ?? 1.0, p.h ?? 1.0, 1.5, '#8a6239', '#6e4c2a', '#4e351c');
+          ctx.fillStyle = '#eab308';
           ctx.beginPath();
-          ctx.arc(pos.x, pos.y - 18, 4, 0, Math.PI * 2);
+          ctx.arc(pos.x, pos.y - 19, 4.5, 0, Math.PI * 2);
           ctx.fill();
         }
         break;
@@ -1059,112 +1104,128 @@ export class IsometricRenderer {
 
       case 'lever': {
         ctx.fillStyle = '#5c4d3c';
-        ctx.fillRect(pos.x - 8, pos.y - 8, 16, 10);
-        ctx.strokeStyle = '#d9b566';
-        ctx.lineWidth = 3.5;
+        ctx.fillRect(pos.x - 9, pos.y - 8, 18, 10);
+        ctx.strokeStyle = '#eab308';
+        ctx.lineWidth = 3.8;
         ctx.beginPath();
         ctx.moveTo(pos.x, pos.y - 6);
-        ctx.lineTo(pos.x + (p.triggered ? 10 : -10), pos.y - 22);
+        ctx.lineTo(pos.x + (p.triggered ? 11 : -11), pos.y - 24);
         ctx.stroke();
         if (hovered) {
-          this.drawFloatingTag(ctx, pos.x, pos.y - 34, p.label ?? 'Alavanca do Portão', '#fbbf24');
+          this.drawFloatingTag(ctx, pos.x, pos.y - 36, p.label ?? 'Alavanca do Portão', '#fbbf24');
         }
         break;
       }
 
       case 'alarm_horn': {
         ctx.strokeStyle = '#6b4c28';
-        ctx.lineWidth = 3;
+        ctx.lineWidth = 3.2;
         ctx.beginPath();
         ctx.moveTo(pos.x, pos.y);
-        ctx.lineTo(pos.x, pos.y - 24);
+        ctx.lineTo(pos.x, pos.y - 26);
         ctx.stroke();
-        // Curved Ram's Horn Shofar
         ctx.strokeStyle = p.sabotaged ? '#64748b' : '#f3e2b3';
-        ctx.lineWidth = 4.5;
+        ctx.lineWidth = 5;
         ctx.beginPath();
-        ctx.arc(pos.x + 4, pos.y - 24, 9, 0.6, Math.PI * 1.45);
+        ctx.arc(pos.x + 4, pos.y - 25, 9.5, 0.6, Math.PI * 1.45);
         ctx.stroke();
         if (p.sabotaged) {
-          this.drawFloatingTag(ctx, pos.x, pos.y - 40, 'Shofar Sabotado', '#94a3b8');
+          this.drawFloatingTag(ctx, pos.x, pos.y - 42, 'Shofar Sabotado', '#94a3b8');
         } else if (hovered) {
-          this.drawFloatingTag(ctx, pos.x, pos.y - 40, 'Shofar de Alarme (Sabotar c/ Sama)', '#f87171');
+          this.drawFloatingTag(ctx, pos.x, pos.y - 42, 'Shofar de Alarme (Sabotar c/ Sama)', '#f87171');
         }
         break;
       }
 
       case 'well': {
-        this.drawIsoBox(ctx, p.x, p.y, 1.15, 1.15, 0.65, '#b6aa96', '#928571', '#6e6353');
-        const top = worldToScreen(p.x, p.y, 0.66);
-        ctx.fillStyle = '#1b4958';
+        this.drawIsoBox(ctx, p.x, p.y, 1.2, 1.2, 0.68, '#c4b8a4', '#9a8d79', '#736757');
+        const top = worldToScreen(p.x, p.y, 0.69);
+        ctx.fillStyle = '#164c5e';
         ctx.beginPath();
-        ctx.ellipse(top.x, top.y, 16, 8, 0, 0, Math.PI * 2);
+        ctx.ellipse(top.x, top.y, 17, 8.5, 0, 0, Math.PI * 2);
         ctx.fill();
+        // Timber bucket hoist arch above the cistern
+        ctx.strokeStyle = '#6b4c2a';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(top.x - 16, top.y);
+        ctx.lineTo(top.x - 16, top.y - 28);
+        ctx.lineTo(top.x + 16, top.y - 28);
+        ctx.lineTo(top.x + 16, top.y);
+        ctx.stroke();
+        ctx.strokeStyle = '#d6c198';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(top.x, top.y - 28);
+        ctx.lineTo(top.x, top.y - 4);
+        ctx.stroke();
         break;
       }
 
       case 'wagon': {
-        this.drawIsoBox(ctx, p.x, p.y, p.w ?? 1.5, p.h ?? 0.9, 0.72, '#a37b4b', '#815f38', '#614526');
+        this.drawIsoBox(ctx, p.x, p.y, p.w ?? 1.5, p.h ?? 0.9, 0.72, '#ab814e', '#86633a', '#614626');
+        // Wooden spoked wheels
+        ctx.strokeStyle = '#472e17';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(pos.x - 12, pos.y + 3, 7, 0, Math.PI * 2);
+        ctx.arc(pos.x + 12, pos.y + 3, 7, 0, Math.PI * 2);
+        ctx.stroke();
         break;
       }
 
       case 'rock': {
         const w = p.w ?? 1.1;
         const h = p.h ?? 1.0;
-        this.drawIsoBox(ctx, p.x, p.y, w, h, p.height ?? 1.1, '#a98966', '#84674a', '#5f4934');
+        this.drawIsoBox(ctx, p.x, p.y, w, h, p.height ?? 1.15, '#b2916c', '#8b6d4e', '#634c35');
         break;
       }
 
       case 'saul_sleeping': {
-        // Royal crimson canopy rug & King Saul sleeping with spear & water jug!
         const rug = worldToScreen(p.x, p.y, 0.05);
         ctx.fillStyle = '#7f1d1d';
         ctx.beginPath();
-        ctx.ellipse(rug.x, rug.y, 26, 13, 0, 0, Math.PI * 2);
+        ctx.ellipse(rug.x, rug.y, 28, 14, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = '#eab308';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2.2;
         ctx.stroke();
-        // Sleeping figure in royal mantle
         ctx.fillStyle = '#991b1b';
         ctx.beginPath();
-        ctx.ellipse(rug.x - 2, rug.y - 4, 15, 7, -0.2, 0, Math.PI * 2);
+        ctx.ellipse(rug.x - 2, rug.y - 4, 16, 7.5, -0.2, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = '#d4a373';
         ctx.beginPath();
-        ctx.arc(rug.x - 14, rug.y - 6, 5.5, 0, Math.PI * 2);
+        ctx.arc(rug.x - 15, rug.y - 6, 6, 0, Math.PI * 2);
         ctx.fill();
-        // Golden circlet crown
         ctx.strokeStyle = '#facc15';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
-        ctx.arc(rug.x - 14, rug.y - 8, 5, Math.PI, Math.PI * 2);
+        ctx.arc(rug.x - 15, rug.y - 8, 5.5, Math.PI, Math.PI * 2);
         ctx.stroke();
-        this.drawFloatingTag(ctx, rug.x, rug.y - 24, 'Rei Saul (Não ferir!)', '#fbbf24');
+        this.drawFloatingTag(ctx, rug.x, rug.y - 26, 'Rei Saul (Não ferir!)', '#fbbf24');
         break;
       }
 
       case 'objective': {
         if (p.triggered) break;
-        const bob = Math.sin(time * 3.2) * 4;
-        // Pedestal / artifact
+        const bob = Math.sin(time * 3.2) * 4.5;
         ctx.fillStyle = '#b45309';
         ctx.beginPath();
-        ctx.ellipse(pos.x, pos.y - 4, 12, 6, 0, 0, Math.PI * 2);
+        ctx.ellipse(pos.x, pos.y - 4, 13, 6.5, 0, 0, Math.PI * 2);
         ctx.fill();
-        // Glowing golden diamond icon
         ctx.fillStyle = '#facc15';
         ctx.beginPath();
-        ctx.moveTo(pos.x, pos.y - 32 + bob);
-        ctx.lineTo(pos.x + 10, pos.y - 22 + bob);
+        ctx.moveTo(pos.x, pos.y - 34 + bob);
+        ctx.lineTo(pos.x + 11, pos.y - 23 + bob);
         ctx.lineTo(pos.x, pos.y - 12 + bob);
-        ctx.lineTo(pos.x - 10, pos.y - 22 + bob);
+        ctx.lineTo(pos.x - 11, pos.y - 23 + bob);
         ctx.closePath();
         ctx.fill();
         ctx.strokeStyle = '#78350f';
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.8;
         ctx.stroke();
-        this.drawFloatingTag(ctx, pos.x, pos.y - 44 + bob * 0.5, p.label ?? 'Objetivo', '#fde047');
+        this.drawFloatingTag(ctx, pos.x, pos.y - 46 + bob * 0.5, p.label ?? 'Objetivo', '#fde047');
         break;
       }
     }
@@ -1179,18 +1240,18 @@ export class IsometricRenderer {
   ): void {
     ctx.save();
     ctx.font = '600 11px Inter, sans-serif';
-    const w = ctx.measureText(text).width + 12;
-    ctx.fillStyle = 'rgba(15, 12, 8, 0.82)';
+    const w = ctx.measureText(text).width + 14;
+    ctx.fillStyle = 'rgba(15, 11, 7, 0.86)';
     ctx.beginPath();
-    ctx.roundRect(x - w * 0.5, y - 10, w, 18, 4);
+    ctx.roundRect(x - w * 0.5, y - 10, w, 19, 4);
     ctx.fill();
     ctx.strokeStyle = color;
-    ctx.lineWidth = 1;
+    ctx.lineWidth = 1.1;
     ctx.stroke();
     ctx.fillStyle = color;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(text, x, y - 1);
+    ctx.fillText(text, x, y - 0.5);
     ctx.restore();
   }
 
@@ -1198,13 +1259,13 @@ export class IsometricRenderer {
     const def = HERO_DEFS[hero.id];
     const pos = worldToScreen(hero.x, hero.y, 0);
     const moving = hero.path.length > 0;
-    const stride = moving ? Math.sin(hero.animTime * 2.5) * 4.5 : 0;
-    const crouchDrop = hero.crouching ? 7 : 0;
+    const stride = moving ? Math.sin(hero.animTime * 2.5) * 5.2 : 0;
+    const crouchDrop = hero.crouching ? 8 : 0;
 
-    // Ground shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.34)';
+    // Ground contact shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.38)';
     ctx.beginPath();
-    ctx.ellipse(pos.x, pos.y + 2, 13, 6.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(pos.x, pos.y + 2, 15, 7.5, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Selection ring
@@ -1213,180 +1274,201 @@ export class IsometricRenderer {
       ctx.translate(pos.x, pos.y + 1);
       ctx.scale(1, 0.5);
       ctx.beginPath();
-      ctx.arc(0, 0, 18 + Math.sin(time * 5) * 1.2, 0, Math.PI * 2);
+      ctx.arc(0, 0, 21 + Math.sin(time * 5) * 1.3, 0, Math.PI * 2);
       ctx.strokeStyle = def.accentColor;
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = 3;
       ctx.stroke();
       ctx.restore();
     }
 
-    // Stealth bush cloak aura
     if (hero.inBush && hero.crouching) {
       ctx.save();
       ctx.translate(pos.x, pos.y + 1);
       ctx.scale(1, 0.5);
       ctx.beginPath();
-      ctx.arc(0, 0, 22, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(110, 231, 183, 0.7)';
-      ctx.lineWidth = 2;
+      ctx.arc(0, 0, 25, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(110, 231, 183, 0.78)';
+      ctx.lineWidth = 2.2;
       ctx.setLineDash([4, 4]);
       ctx.stroke();
       ctx.restore();
     }
 
-    // Bronze Wall shield aura (Eleazar)
     if (hero.shieldTimer > 0) {
       ctx.save();
       ctx.strokeStyle = '#f59e0b';
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
-      ctx.lineWidth = 2.5;
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.18)';
+      ctx.lineWidth = 2.8;
       ctx.beginPath();
-      ctx.arc(pos.x, pos.y - 16, 22, 0, Math.PI * 2);
+      ctx.arc(pos.x, pos.y - 18, 25, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.restore();
     }
 
-    const bodyY = pos.y - 16 + crouchDrop;
+    const bodyY = pos.y - 19 + crouchDrop;
+    const cloakFlutter = moving ? Math.sin(time * 9 + hero.x) * 2.5 : Math.sin(time * 2) * 0.8;
 
-    // Legs
-    ctx.strokeStyle = '#4a3525';
-    ctx.lineWidth = 3.6;
+    // Articulated sandaled legs
+    ctx.strokeStyle = '#4a3220';
+    ctx.lineWidth = 4.2;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(pos.x - 3, bodyY + 6);
-    ctx.lineTo(pos.x - 4 + stride, pos.y);
-    ctx.moveTo(pos.x + 3, bodyY + 6);
-    ctx.lineTo(pos.x + 4 - stride, pos.y);
+    ctx.moveTo(pos.x - 3.5, bodyY + 7);
+    ctx.lineTo(pos.x - 5 + stride, pos.y + 1);
+    ctx.moveTo(pos.x + 3.5, bodyY + 7);
+    ctx.lineTo(pos.x + 5 - stride, pos.y + 1);
     ctx.stroke();
 
-    // Cloak & Tunic torso
+    // Flowing layered cloak behind torso
     ctx.fillStyle = def.cloakColor;
     ctx.beginPath();
-    ctx.ellipse(pos.x, bodyY, 9.5, hero.crouching ? 8.5 : 11, 0, 0, Math.PI * 2);
+    ctx.moveTo(pos.x - 10, bodyY - 6);
+    ctx.quadraticCurveTo(pos.x - 13 + cloakFlutter, bodyY + 10, pos.x - 6 + cloakFlutter, bodyY + 13);
+    ctx.lineTo(pos.x + 7 + cloakFlutter, bodyY + 13);
+    ctx.quadraticCurveTo(pos.x + 13, bodyY + 8, pos.x + 10, bodyY - 6);
+    ctx.closePath();
     ctx.fill();
+    ctx.strokeStyle = hero.selected ? 'rgba(253, 224, 71, 0.6)' : 'rgba(15, 10, 6, 0.55)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
 
+    // Tunic & leather baldric sash
     ctx.fillStyle = def.tunicColor;
     ctx.beginPath();
-    ctx.ellipse(pos.x, bodyY - 1, 6.2, hero.crouching ? 6.5 : 8.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(pos.x, bodyY - 1, 7.5, hero.crouching ? 7.5 : 9.8, 0, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = '#6b4222';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(pos.x - 6, bodyY - 7);
+    ctx.lineTo(pos.x + 6, bodyY + 5);
+    ctx.stroke();
 
-    // Facing indicator weapon/accent
+    // Facing weapon / signature gear
     const fx = Math.cos(hero.facing - Math.PI * 0.25);
     const fy = Math.sin(hero.facing - Math.PI * 0.25) * 0.5;
     ctx.strokeStyle = def.accentColor;
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 2.8;
     ctx.beginPath();
-    ctx.moveTo(pos.x + fx * 5, bodyY + fy * 4);
-    ctx.lineTo(pos.x + fx * 15, bodyY - 2 + fy * 8);
+    ctx.moveTo(pos.x + fx * 6, bodyY + fy * 4);
+    ctx.lineTo(pos.x + fx * 18, bodyY - 3 + fy * 9);
     ctx.stroke();
 
     // Head
-    ctx.fillStyle = '#d49d72';
+    ctx.fillStyle = '#d8a175';
     ctx.beginPath();
-    ctx.arc(pos.x, bodyY - 11, 5.8, 0, Math.PI * 2);
+    ctx.arc(pos.x, bodyY - 13, 6.8, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = 'rgba(30,18,10,0.4)';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
 
-    // Distinct headwear per hero
+    // Distinct silhouette headwear per hero
     if (hero.id === 'abisai') {
-      ctx.fillStyle = '#253528';
+      ctx.fillStyle = '#223326';
       ctx.beginPath();
-      ctx.arc(pos.x, bodyY - 12, 6.4, Math.PI * 0.9, Math.PI * 2.1);
+      ctx.arc(pos.x, bodyY - 14, 7.5, Math.PI * 0.85, Math.PI * 2.15);
       ctx.fill();
     } else if (hero.id === 'sama') {
-      ctx.fillStyle = '#d4b46a';
+      ctx.fillStyle = '#d9b86c';
       ctx.beginPath();
-      ctx.arc(pos.x, bodyY - 12, 6.4, Math.PI * 0.85, Math.PI * 2.15);
+      ctx.arc(pos.x, bodyY - 14, 7.5, Math.PI * 0.82, Math.PI * 2.18);
       ctx.fill();
-    } else if (hero.id === 'eleazar') {
-      ctx.fillStyle = '#9e6232';
-      ctx.fillRect(pos.x - 8, bodyY - 8, 5, 6); // bronze pauldron
-      ctx.fillStyle = '#36271c';
-      ctx.beginPath();
-      ctx.arc(pos.x, bodyY - 13, 5.5, Math.PI, Math.PI * 2);
-      ctx.fill();
-    } else {
-      // Davi wavy hair + headband
-      ctx.fillStyle = '#2b1e16';
-      ctx.beginPath();
-      ctx.arc(pos.x, bodyY - 13, 6.0, Math.PI * 0.9, Math.PI * 2.1);
-      ctx.fill();
-      ctx.strokeStyle = '#e5b454';
+      ctx.strokeStyle = '#735629';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(pos.x - 5.5, bodyY - 13);
-      ctx.lineTo(pos.x + 5.5, bodyY - 13);
+      ctx.moveTo(pos.x - 7, bodyY - 15);
+      ctx.lineTo(pos.x + 7, bodyY - 15);
+      ctx.stroke();
+    } else if (hero.id === 'eleazar') {
+      // Scarred bronze pauldron + dark braided beard
+      ctx.fillStyle = '#b47134';
+      ctx.beginPath();
+      ctx.ellipse(pos.x - 8, bodyY - 6, 4.8, 4.2, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#332419';
+      ctx.beginPath();
+      ctx.arc(pos.x, bodyY - 15, 6.6, Math.PI, Math.PI * 2);
+      ctx.fill();
+      ctx.fillRect(pos.x - 3, bodyY - 9, 6, 4);
+    } else {
+      // Davi wavy hair + golden Judean headband
+      ctx.fillStyle = '#2a1d15';
+      ctx.beginPath();
+      ctx.arc(pos.x, bodyY - 15, 7.2, Math.PI * 0.88, Math.PI * 2.12);
+      ctx.fill();
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(pos.x - 6.5, bodyY - 15);
+      ctx.lineTo(pos.x + 6.5, bodyY - 15);
       ctx.stroke();
     }
 
-    // Carrying unconscious enemy visually over shoulder!
     if (hero.carryingEnemyId) {
-      ctx.fillStyle = '#64748b';
+      ctx.fillStyle = '#475569';
       ctx.beginPath();
-      ctx.ellipse(pos.x, bodyY - 19, 11, 4.5, 0.2, 0, Math.PI * 2);
+      ctx.ellipse(pos.x, bodyY - 22, 13, 5.2, 0.2, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Name tag (subtle) & HP bar if hurt
     if (hero.hp < hero.maxHp) {
-      const bw = 28;
-      ctx.fillStyle = 'rgba(0,0,0,0.7)';
-      ctx.fillRect(pos.x - bw * 0.5, bodyY - 27, bw, 4);
-      ctx.fillStyle = hero.hp > 40 ? '#22c55e' : '#ef4444';
-      ctx.fillRect(pos.x - bw * 0.5, bodyY - 27, bw * (hero.hp / hero.maxHp), 4);
+      const bw = 32;
+      ctx.fillStyle = 'rgba(0,0,0,0.75)';
+      ctx.fillRect(pos.x - bw * 0.5, bodyY - 31, bw, 4.5);
+      ctx.fillStyle = hero.hp > 40 ? '#4ade80' : '#ef4444';
+      ctx.fillRect(pos.x - bw * 0.5, bodyY - 31, bw * (hero.hp / hero.maxHp), 4.5);
     }
 
     if (hero.selected) {
-      ctx.font = '700 10px Inter, sans-serif';
+      ctx.font = '700 10.5px Cinzel, serif';
       ctx.fillStyle = '#fef3c7';
       ctx.textAlign = 'center';
-      ctx.fillText(hero.name.toUpperCase(), pos.x, bodyY - (hero.hp < hero.maxHp ? 32 : 24));
+      ctx.fillText(hero.name.toUpperCase(), pos.x, bodyY - (hero.hp < hero.maxHp ? 36 : 27));
     }
   }
 
   private drawEnemy(ctx: CanvasRenderingContext2D, enemy: Enemy, time: number, hovered: boolean): void {
     const pos = worldToScreen(enemy.x, enemy.y, 0);
 
-    // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.32)';
+    ctx.fillStyle = 'rgba(0,0,0,0.36)';
     ctx.beginPath();
-    ctx.ellipse(pos.x, pos.y + 2, 13, 6.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(pos.x, pos.y + 2, 14.5, 7, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Neutralized (stunned or bound) lying down!
     if (enemy.state === 'stunned' || enemy.state === 'bound') {
       ctx.fillStyle = enemy.faction === 'philistine' ? '#7f1d1d' : '#475569';
       ctx.beginPath();
-      ctx.ellipse(pos.x, pos.y - 2, 13, 6, 0.25, 0, Math.PI * 2);
+      ctx.ellipse(pos.x, pos.y - 2, 14, 6.5, 0.25, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#cfa07a';
       ctx.beginPath();
-      ctx.arc(pos.x - 11, pos.y - 4, 4.5, 0, Math.PI * 2);
+      ctx.arc(pos.x - 12, pos.y - 4, 5, 0, Math.PI * 2);
       ctx.fill();
-      // Rope coil or stars
       if (enemy.state === 'bound') {
         ctx.strokeStyle = '#e5c07b';
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 2.2;
         ctx.beginPath();
-        ctx.moveTo(pos.x - 4, pos.y - 6);
-        ctx.lineTo(pos.x - 1, pos.y + 2);
-        ctx.moveTo(pos.x + 2, pos.y - 6);
-        ctx.lineTo(pos.x + 5, pos.y + 2);
+        ctx.moveTo(pos.x - 4, pos.y - 7);
+        ctx.lineTo(pos.x - 1, pos.y + 3);
+        ctx.moveTo(pos.x + 3, pos.y - 7);
+        ctx.lineTo(pos.x + 6, pos.y + 3);
         ctx.stroke();
       } else {
         const starA = time * 4;
         ctx.fillStyle = '#fde047';
         ctx.beginPath();
-        ctx.arc(pos.x - 11 + Math.cos(starA) * 7, pos.y - 13 + Math.sin(starA) * 3, 2.3, 0, Math.PI * 2);
-        ctx.arc(pos.x - 11 - Math.cos(starA) * 7, pos.y - 13 - Math.sin(starA) * 3, 2.3, 0, Math.PI * 2);
+        ctx.arc(pos.x - 12 + Math.cos(starA) * 8, pos.y - 14 + Math.sin(starA) * 3.5, 2.5, 0, Math.PI * 2);
+        ctx.arc(pos.x - 12 - Math.cos(starA) * 8, pos.y - 14 - Math.sin(starA) * 3.5, 2.5, 0, Math.PI * 2);
         ctx.fill();
       }
       if (hovered) {
         this.drawFloatingTag(
           ctx,
           pos.x,
-          pos.y - 22,
-          enemy.state === 'bound' ? 'Amarrado (Clique p/ carregar)' : 'Atordoado (Imobilize c/ E)',
+          pos.y - 24,
+          enemy.state === 'bound' ? 'Amarrado (Clique p/ carregar)' : 'Atordoado (Finalize c/ E)',
           '#fde68a'
         );
       }
@@ -1394,33 +1476,32 @@ export class IsometricRenderer {
     }
 
     const moving = enemy.path.length > 0;
-    const stride = moving ? Math.sin(enemy.animTime * 2.4) * 4 : 0;
-    const bodyY = pos.y - 16;
+    const stride = moving ? Math.sin(enemy.animTime * 2.4) * 4.8 : 0;
+    const bodyY = pos.y - 19;
 
-    // Hover highlight ring
     if (hovered || enemy.pinnedCone) {
       ctx.save();
       ctx.translate(pos.x, pos.y + 1);
       ctx.scale(1, 0.5);
       ctx.beginPath();
-      ctx.arc(0, 0, 18, 0, Math.PI * 2);
+      ctx.arc(0, 0, 21, 0, Math.PI * 2);
       ctx.strokeStyle = enemy.pinnedCone ? '#facc15' : '#f87171';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.4;
       ctx.stroke();
       ctx.restore();
     }
 
     // Legs
     ctx.strokeStyle = '#332419';
-    ctx.lineWidth = 3.5;
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(pos.x - 3, bodyY + 6);
-    ctx.lineTo(pos.x - 4 + stride, pos.y);
-    ctx.moveTo(pos.x + 3, bodyY + 6);
-    ctx.lineTo(pos.x + 4 - stride, pos.y);
+    ctx.moveTo(pos.x - 3.5, bodyY + 7);
+    ctx.lineTo(pos.x - 4.5 + stride, pos.y + 1);
+    ctx.moveTo(pos.x + 3.5, bodyY + 7);
+    ctx.lineTo(pos.x + 4.5 - stride, pos.y + 1);
     ctx.stroke();
 
-    // Armor colors by faction & archetype
     const tunicColor =
       enemy.faction === 'philistine'
         ? '#991b1b'
@@ -1436,64 +1517,73 @@ export class IsometricRenderer {
 
     ctx.fillStyle = tunicColor;
     ctx.beginPath();
-    ctx.ellipse(pos.x, bodyY, enemy.archetype === 'captain' ? 10.5 : 8.8, 11, 0, 0, Math.PI * 2);
+    ctx.ellipse(pos.x, bodyY, enemy.archetype === 'captain' ? 12 : 10, 12.2, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = trimColor;
-    ctx.lineWidth = enemy.archetype === 'captain' ? 2.2 : 1.1;
+    ctx.lineWidth = enemy.archetype === 'captain' ? 2.5 : 1.3;
     ctx.stroke();
 
-    // Spear / Bow facing direction
+    // Round bronze buckler on Captains / Guards
+    if (enemy.archetype === 'captain' || enemy.faction === 'philistine') {
+      ctx.fillStyle = enemy.archetype === 'captain' ? '#ca8a04' : '#78350f';
+      ctx.beginPath();
+      ctx.ellipse(pos.x - 9, bodyY + 1, 5.5, 7, 0.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#fde68a';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Spear / Bow facing
     const sx = Math.cos(enemy.facing - Math.PI * 0.25);
     const sy = Math.sin(enemy.facing - Math.PI * 0.25) * 0.5;
     ctx.strokeStyle = '#a16207';
-    ctx.lineWidth = 2.4;
+    ctx.lineWidth = 2.8;
     ctx.beginPath();
-    ctx.moveTo(pos.x - sx * 6, bodyY + 4 - sy * 4);
-    ctx.lineTo(pos.x + sx * 19, bodyY - 12 + sy * 10);
+    ctx.moveTo(pos.x - sx * 7, bodyY + 5 - sy * 4);
+    ctx.lineTo(pos.x + sx * 22, bodyY - 14 + sy * 11);
     ctx.stroke();
-    ctx.fillStyle = '#e2e8f0';
+    ctx.fillStyle = '#f1f5f9';
     ctx.beginPath();
-    ctx.arc(pos.x + sx * 19, bodyY - 12 + sy * 10, 2.5, 0, Math.PI * 2);
+    ctx.arc(pos.x + sx * 22, bodyY - 14 + sy * 11, 2.8, 0, Math.PI * 2);
     ctx.fill();
 
-    // Head & Helmet
+    // Head & Bronze Helmet
     ctx.fillStyle = '#cf9a72';
     ctx.beginPath();
-    ctx.arc(pos.x, bodyY - 11, 5.5, 0, Math.PI * 2);
+    ctx.arc(pos.x, bodyY - 13, 6.4, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = enemy.archetype === 'captain' ? '#ca8a04' : '#64748b';
     ctx.beginPath();
-    ctx.arc(pos.x, bodyY - 13, 6.0, Math.PI, Math.PI * 2);
+    ctx.arc(pos.x, bodyY - 15, 7, Math.PI, Math.PI * 2);
     ctx.fill();
 
-    // Captain plume or Philistine feathered crest
     if (enemy.archetype === 'captain' || enemy.faction === 'philistine') {
       ctx.fillStyle = enemy.archetype === 'captain' ? '#facc15' : '#dc2626';
       ctx.beginPath();
-      ctx.moveTo(pos.x - 4, bodyY - 18);
-      ctx.lineTo(pos.x, bodyY - 26);
-      ctx.lineTo(pos.x + 4, bodyY - 18);
+      ctx.moveTo(pos.x - 4.5, bodyY - 21);
+      ctx.lineTo(pos.x, bodyY - 30);
+      ctx.lineTo(pos.x + 4.5, bodyY - 21);
       ctx.closePath();
       ctx.fill();
     }
 
-    // Overhead status icon
     if (enemy.state === 'alert' || enemy.state === 'alarm_run') {
-      ctx.font = '900 18px Cinzel, serif';
+      ctx.font = '900 19px Cinzel, serif';
       ctx.fillStyle = '#ef4444';
       ctx.textAlign = 'center';
-      ctx.fillText(enemy.state === 'alarm_run' ? '📯!' : '!', pos.x, bodyY - 26);
+      ctx.fillText(enemy.state === 'alarm_run' ? '📯!' : '!', pos.x, bodyY - 31);
     } else if (enemy.distractedByHarp) {
-      ctx.font = '700 14px Inter, sans-serif';
+      ctx.font = '700 15px Inter, sans-serif';
       ctx.fillStyle = '#7dd3fc';
       ctx.textAlign = 'center';
-      ctx.fillText('♫', pos.x, bodyY - 25 + Math.sin(time * 5) * 2);
+      ctx.fillText('♫', pos.x, bodyY - 30 + Math.sin(time * 5) * 2.5);
     } else if (enemy.state === 'suspicious' || enemy.state === 'investigating') {
-      ctx.font = '800 16px Cinzel, serif';
+      ctx.font = '800 17px Cinzel, serif';
       ctx.fillStyle = '#facc15';
       ctx.textAlign = 'center';
-      ctx.fillText('?', pos.x, bodyY - 26);
+      ctx.fillText('?', pos.x, bodyY - 31);
     }
 
     if (hovered) {
@@ -1505,19 +1595,44 @@ export class IsometricRenderer {
           : enemy.archetype === 'scout'
           ? 'Batedor (Vê em arbustos de perto)'
           : 'Sentinela';
-      this.drawFloatingTag(ctx, pos.x, bodyY - 36, `${enemy.name} • ${roleLabel}`, '#fca5a5');
+      this.drawFloatingTag(ctx, pos.x, bodyY - 42, `${enemy.name} • ${roleLabel}`, '#fca5a5');
+    }
+  }
+
+  private drawSpeechBarks(ctx: CanvasRenderingContext2D, barks: SpeechBark[]): void {
+    for (const b of barks) {
+      const pos = worldToScreen(b.x, b.y, 1.85);
+      const fade = Math.min(1, (b.life - b.age) * 2.2);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, fade);
+      ctx.font = 'italic 600 11.5px "Crimson Pro", Georgia, serif';
+      const w = ctx.measureText(b.text).width + 16;
+      const bx = pos.x - w * 0.5;
+      const by = pos.y - 24;
+      ctx.fillStyle = 'rgba(22, 16, 11, 0.92)';
+      ctx.beginPath();
+      ctx.roundRect(bx, by, w, 22, 6);
+      ctx.fill();
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = '#fef3c7';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(b.text, pos.x, by + 11);
+      ctx.restore();
     }
   }
 
   private drawProjectiles(ctx: CanvasRenderingContext2D, projectiles: Projectile[]): void {
     for (const p of projectiles) {
-      const arcZ = Math.sin(p.progress * Math.PI) * 1.4;
+      const arcZ = Math.sin(p.progress * Math.PI) * 1.45;
       const pos = worldToScreen(p.x, p.y, 0.55 + arcZ);
       ctx.save();
       if (p.kind === 'stone') {
         ctx.fillStyle = '#e2e8f0';
         ctx.beginPath();
-        ctx.arc(pos.x, pos.y, 4, 0, Math.PI * 2);
+        ctx.arc(pos.x, pos.y, 4.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = '#94a3b8';
         ctx.lineWidth = 1.5;
@@ -1527,10 +1642,10 @@ export class IsometricRenderer {
         ctx.translate(pos.x, pos.y);
         ctx.rotate(ang);
         ctx.strokeStyle = p.kind === 'spear' ? '#f59e0b' : '#f87171';
-        ctx.lineWidth = 2.6;
+        ctx.lineWidth = 2.8;
         ctx.beginPath();
-        ctx.moveTo(-10, 0);
-        ctx.lineTo(10, 0);
+        ctx.moveTo(-12, 0);
+        ctx.lineTo(12, 0);
         ctx.stroke();
       }
       ctx.restore();
@@ -1549,7 +1664,7 @@ export class IsometricRenderer {
         ctx.textAlign = 'center';
         ctx.fillText(pt.text, pos.x, pos.y);
       } else if (pt.kind === 'note') {
-        ctx.font = '700 15px Inter, sans-serif';
+        ctx.font = '700 16px Inter, sans-serif';
         ctx.fillStyle = pt.color;
         ctx.fillText('♪', pos.x, pos.y);
       } else {
@@ -1570,26 +1685,24 @@ export class IsometricRenderer {
     const targetPos = worldToScreen(hoveredWorld.x, hoveredWorld.y, 0.05);
     const inRange = dist(primaryHero, hoveredWorld) <= skill.range;
 
-    // Range circle around hero
     ctx.save();
     ctx.translate(heroPos.x, heroPos.y);
     ctx.scale(1, 0.5);
     ctx.beginPath();
     ctx.arc(0, 0, skill.range * TILE_W * 0.48, 0, Math.PI * 2);
-    ctx.strokeStyle = inRange ? 'rgba(250, 204, 21, 0.45)' : 'rgba(248, 113, 113, 0.4)';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = inRange ? 'rgba(250, 204, 21, 0.5)' : 'rgba(248, 113, 113, 0.45)';
+    ctx.lineWidth = 2.2;
     ctx.setLineDash([8, 6]);
     ctx.stroke();
     ctx.restore();
 
-    // Target cursor ring
     ctx.save();
     ctx.translate(targetPos.x, targetPos.y);
     ctx.scale(1, 0.5);
     ctx.beginPath();
-    ctx.arc(0, 0, 22, 0, Math.PI * 2);
+    ctx.arc(0, 0, 24, 0, Math.PI * 2);
     ctx.strokeStyle = inRange ? skill.color : '#ef4444';
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 2.8;
     ctx.stroke();
     ctx.restore();
   }
@@ -1612,16 +1725,15 @@ export class IsometricRenderer {
     lctx.clearRect(0, 0, width, height);
 
     const tintMap: Record<Exclude<TimeOfDay, 'day'>, string> = {
-      midnight: 'rgba(6, 12, 28, 0.54)',
-      night: 'rgba(10, 18, 38, 0.44)',
-      dawn: 'rgba(92, 48, 22, 0.14)',
-      dusk: 'rgba(72, 28, 18, 0.24)',
+      midnight: 'rgba(6, 12, 28, 0.50)',
+      night: 'rgba(10, 18, 38, 0.40)',
+      dawn: 'rgba(92, 48, 22, 0.13)',
+      dusk: 'rgba(72, 28, 18, 0.22)',
     };
     lctx.globalCompositeOperation = 'source-over';
     lctx.fillStyle = tintMap[tod];
     lctx.fillRect(0, 0, width, height);
 
-    // Punch warm flickering radial cutouts around every lit brazier & campfire!
     lctx.globalCompositeOperation = 'destination-out';
     for (const p of props) {
       if ((p.type === 'brazier' || p.type === 'campfire') && p.lit !== false) {
@@ -1629,10 +1741,10 @@ export class IsometricRenderer {
         const sx = (sp.x - camera.x) * camera.zoom + width * 0.5;
         const sy = (sp.y - camera.y) * camera.zoom + height * 0.5;
         const flick = 1 + Math.sin(time * 9 + p.x * 3) * 0.05;
-        const r = (p.radius ?? (p.type === 'campfire' ? 4.8 : 3.6)) * TILE_W * 0.52 * camera.zoom * flick;
+        const r = (p.radius ?? (p.type === 'campfire' ? 4.8 : 3.6)) * TILE_W * 0.54 * camera.zoom * flick;
         const g = lctx.createRadialGradient(sx, sy, r * 0.08, sx, sy, r);
-        g.addColorStop(0, 'rgba(0,0,0,0.95)');
-        g.addColorStop(0.55, 'rgba(0,0,0,0.6)');
+        g.addColorStop(0, 'rgba(0,0,0,0.96)');
+        g.addColorStop(0.55, 'rgba(0,0,0,0.62)');
         g.addColorStop(1, 'rgba(0,0,0,0)');
         lctx.fillStyle = g;
         lctx.beginPath();
@@ -1643,7 +1755,6 @@ export class IsometricRenderer {
 
     ctx.drawImage(this.lightCanvas, 0, 0);
 
-    // Additive warm fire bloom glow
     if (tod === 'night' || tod === 'midnight' || tod === 'dusk') {
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
@@ -1652,9 +1763,9 @@ export class IsometricRenderer {
           const sp = worldToScreen(p.x, p.y, 0.35);
           const sx = (sp.x - camera.x) * camera.zoom + width * 0.5;
           const sy = (sp.y - camera.y) * camera.zoom + height * 0.5;
-          const r = (p.type === 'campfire' ? 140 : 105) * camera.zoom;
+          const r = (p.type === 'campfire' ? 148 : 112) * camera.zoom;
           const g = ctx.createRadialGradient(sx, sy, 2, sx, sy, r);
-          g.addColorStop(0, 'rgba(255, 165, 60, 0.24)');
+          g.addColorStop(0, 'rgba(255, 168, 62, 0.25)');
           g.addColorStop(1, 'rgba(255, 120, 20, 0)');
           ctx.fillStyle = g;
           ctx.beginPath();
@@ -1675,7 +1786,6 @@ export class IsometricRenderer {
     const { tacticalMode, alarmLevel, selectionBox, time } = data;
 
     if (tacticalMode) {
-      // Ornate sepia tactical vignette
       const grad = ctx.createRadialGradient(
         width * 0.5,
         height * 0.5,
@@ -1689,7 +1799,7 @@ export class IsometricRenderer {
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, width, height);
 
-      ctx.strokeStyle = 'rgba(245, 194, 73, 0.72)';
+      ctx.strokeStyle = 'rgba(245, 194, 73, 0.78)';
       ctx.lineWidth = 4;
       ctx.strokeRect(4, 4, width - 8, height - 8);
     } else if (alarmLevel >= 2) {
@@ -1734,19 +1844,22 @@ export class IsometricRenderer {
             ? '#3c3126'
             : t === 'water'
             ? '#1d5a6d'
+            : t === 'shallow'
+            ? '#3e777e'
             : t === 'grass'
             ? '#3d522c'
+            : t === 'carpet'
+            ? '#702019'
             : '#6f5c43';
         ctx.fillRect(x * sx, y * sy, Math.ceil(sx), Math.ceil(sy));
       }
     }
 
-    // Objectives & extraction
     for (const p of props) {
       if ((p.type === 'objective' || p.type === 'extraction') && !p.triggered) {
         ctx.fillStyle = p.type === 'extraction' ? '#38bdf8' : '#facc15';
         ctx.beginPath();
-        ctx.arc(p.x * sx, p.y * sy, 4, 0, Math.PI * 2);
+        ctx.arc(p.x * sx, p.y * sy, 4.2, 0, Math.PI * 2);
         ctx.fill();
       } else if (p.type === 'house' || p.type === 'tent') {
         ctx.fillStyle = '#292119';
@@ -1759,7 +1872,6 @@ export class IsometricRenderer {
       }
     }
 
-    // Enemies
     for (const e of enemies) {
       if (e.state === 'hidden' || e.state === 'bound') continue;
       ctx.fillStyle = e.state === 'alert' || e.state === 'alarm_run' ? '#ef4444' : '#f97316';
@@ -1768,12 +1880,11 @@ export class IsometricRenderer {
       ctx.fill();
     }
 
-    // Heroes
     for (const hero of heroes) {
       if (!hero.alive) continue;
       ctx.fillStyle = hero.selected ? '#fde047' : '#4ade80';
       ctx.beginPath();
-      ctx.arc(hero.x * sx, hero.y * sy, 3.8, 0, Math.PI * 2);
+      ctx.arc(hero.x * sx, hero.y * sy, 4, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 1;

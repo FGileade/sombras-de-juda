@@ -107,12 +107,12 @@ export function buildLevel3Bethlehem(): LevelDefinition {
         name: 'Sentinela Filisteu',
         archetype: 'guard',
         faction: 'philistine',
-        x: 6.5,
+        x: 6.8,
         y: 10.5,
-        facing: 1.5,
+        facing: 0.4,
         waypoints: [
-          { x: 6.5, y: 10.5, wait: 2.0, lookAngle: 1.6 },
-          { x: 6.5, y: 14.5, wait: 2.2, lookAngle: 2.8 },
+          { x: 6.8, y: 10.5, wait: 2.2, lookAngle: 0.4 },
+          { x: 6.8, y: 12.8, wait: 2.2, lookAngle: -0.6 },
         ],
       },
       {

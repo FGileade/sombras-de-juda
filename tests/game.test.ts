@@ -138,8 +138,8 @@ describe('All Five Biblical Missions — Integrity & Solvability', () => {
         }
       }
 
-      // Verify heroes are safely unobserved at spawn for the first 3 seconds
-      for (let step = 0; step < 60; step++) {
+      // Verify heroes are safely unobserved at spawn for the first 12 seconds (full patrol cycle)
+      for (let step = 0; step < 240; step++) {
         engine.update(0.05);
       }
       expect(engine.alarmLevel).toBe(0);
@@ -247,5 +247,44 @@ describe('Tactical Stealth Mechanics, Abilities, Showdown Mode & Progression', (
     }
     engine.update(0.05);
     expect(engine.phase).toBe('campaign_complete');
+    expect(engine.records[5]?.completed).toBe(true);
+    expect(engine.records[5]?.bestGrade).toBe('S');
+  });
+
+  it('spawns footprints only when walking upright on sand/dirt and guards investigate spotted footprints', () => {
+    const engine = new GameEngine(buildAllLevels(), new SoundEngine());
+    engine.loadLevel(3, 'briefing'); // En-Gedi sand terrain
+    engine.startMissionFromBriefing();
+    expect(engine.activeDialogue).not.toBeNull();
+
+    const davi = engine.heroes[0];
+    // Crouched walk on sand -> zero footprints!
+    davi.crouching = true;
+    engine.issueMoveHero(davi, { x: davi.x + 2, y: davi.y }, false);
+    for (let i = 0; i < 15; i++) engine.update(0.05);
+    expect(engine.footprints.length).toBe(0);
+
+    // Upright walk on sand -> creates footprints!
+    davi.crouching = false;
+    engine.issueMoveHero(davi, { x: davi.x + 2, y: davi.y }, false);
+    for (let i = 0; i < 15; i++) engine.update(0.05);
+    expect(engine.footprints.length).toBeGreaterThan(0);
+
+    // Place a fresh footprint right in front of a patrolling guard -> guard investigates!
+    const guard = engine.enemies[0];
+    guard.state = 'patrol';
+    guard.facing = 0;
+    engine.footprints.push({
+      id: 'fp_test',
+      x: guard.x + 1.8,
+      y: guard.y,
+      facing: 0,
+      age: 0.2,
+      maxAge: 9.0,
+      heroId: 'davi',
+    });
+    engine.update(0.05);
+    expect(guard.state).toBe('investigating');
   });
 });
+

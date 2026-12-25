@@ -295,6 +295,41 @@ export type GamePhase =
   | 'defeat'
   | 'campaign_complete';
 
+export interface Footprint {
+  id: string;
+  x: number;
+  y: number;
+  facing: number;
+  age: number;
+  maxAge: number;
+  heroId: HeroId;
+}
+
+export interface SpeechBark {
+  id: string;
+  speakerId: string;
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  age: number;
+  life: number;
+}
+
+export interface DialogueEntry {
+  heroId: HeroId;
+  speaker: string;
+  text: string;
+  timer: number;
+}
+
+export interface MissionRecord {
+  completed: boolean;
+  bestGrade: string;
+  bestTime: number;
+  zeroAlarms: boolean;
+}
+
 export interface GameStateSnapshot {
   phase: GamePhase;
   levelIndex: number;
@@ -319,7 +354,11 @@ export interface GameStateSnapshot {
   unlockedLevels: number;
   defeatReason: string;
   messageBanner: { text: string; tone: 'info' | 'warn' | 'success' | 'scripture'; timer: number } | null;
+  activeDialogue: DialogueEntry | null;
+  contextHint: string | null;
   muted: boolean;
+  musicMuted: boolean;
   showAllCones: boolean;
   hasQuickSave: boolean;
+  records: Record<number, MissionRecord>;
 }

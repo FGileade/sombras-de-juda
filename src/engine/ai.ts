@@ -257,7 +257,8 @@ export function updateEnemiesAI(
   props: Prop[],
   timeOfDay: TimeOfDay,
   dt: number,
-  cb: AICallbacks
+  cb: AICallbacks,
+  footprints: Array<{ x: number; y: number; age: number }> = []
 ): void {
   for (const enemy of enemies) {
     if (enemy.state === 'hidden') continue;
@@ -394,6 +395,31 @@ export function updateEnemiesAI(
                 enemy.investigateTarget = { x: prop.x, y: prop.y };
                 enemy.investigateTimer = 3.5;
                 enemy.path = findPath(ctx, enemy, prop);
+                break;
+              }
+            }
+          }
+        }
+
+        // Check fresh hero footprints left in sand/dirt (Desperados classic stealth mechanic!)
+        if (enemy.state === 'patrol' && footprints.length > 0) {
+          for (const fp of footprints) {
+            if (fp.age > 5.0) continue;
+            const d = dist(enemy, fp);
+            if (d < 3.6) {
+              const ang = Math.atan2(fp.y - enemy.y, fp.x - enemy.x);
+              if (
+                Math.abs(normalizeAngle(ang - enemy.facing)) <= enemy.visionAngle &&
+                hasLineOfSight(ctx, enemy, fp, false)
+              ) {
+                enemy.state = 'investigating';
+                enemy.suspicion = 0.42;
+                enemy.investigateTarget = { x: fp.x, y: fp.y };
+                enemy.investigateTimer = 3.2;
+                enemy.targetFacing = ang;
+                enemy.path = findPath(ctx, enemy, fp);
+                cb.onBanner(`${enemy.name} notou pegadas na areia! (Agache com C para não deixar rastro)`, 'warn');
+                cb.onSound('suspicious');
                 break;
               }
             }

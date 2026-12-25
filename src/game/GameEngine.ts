@@ -17,7 +17,9 @@ import {
 } from '../engine/iso';
 import type { CameraState, RenderContextData } from '../engine/renderer';
 import type {
+  DialogueEntry,
   Enemy,
+  Footprint,
   GamePhase,
   GameStateSnapshot,
   Hero,
@@ -25,14 +27,63 @@ import type {
   LevelDefinition,
   LevelStats,
   MissionObjective,
+  MissionRecord,
   NoiseRipple,
   Particle,
   Projectile,
   Prop,
-  QueuedAction,
   SkillSlot,
+  SpeechBark,
   Vec2,
 } from '../types';
+
+const RECORDS_STORAGE_KEY = 'sombras_de_juda_records_v1';
+
+const HERO_BARKS: Record<HeroId, { select: string[]; skill: string[]; objective: string }> = {
+  davi: {
+    select: ['Pelas sombras, em silêncio.', 'O Senhor guia os nossos passos.', 'Aguardo o sinal.'],
+    skill: ['Com precisão!', 'Que a melodia acalme a vigília.', 'Sem derramar sangue!'],
+    objective: 'Conseguimos! Agora, sigamos em paz.',
+  },
+  abisai: {
+    select: ['Rápido como a noite.', 'Ninguém me verá chegar.', 'Pronto para agir.'],
+    skill: ['Das sombras!', 'Silencioso e certeiro.', 'Guarda fora de combate.'],
+    objective: 'Alvo cumprido. Caminho livre!',
+  },
+  eleazar: {
+    select: ['Deixe o capitão comigo.', 'Firme como bronze.', 'Cobrindo a retaguarda.'],
+    skill: ['Venha até aqui, guarda...', 'Muralha de Judá!', 'Capitão neutralizado!'],
+    objective: 'A posição é nossa!',
+  },
+  sama: {
+    select: ['Conheço cada trilha.', 'Olhos abertos no campo.', 'Armadilhas prontas.'],
+    skill: ['Laço preparado na rota.', 'Estou vendo todos eles!', 'Alarme inutilizado.'],
+    objective: 'Rota garantida para a retirada!',
+  },
+};
+
+const MISSION_OPENING_DIALOGUE: Record<number, { heroId: HeroId; text: string }> = {
+  1: {
+    heroId: 'davi',
+    text: 'Mical preparou o disfarce na janela. Passemos pelas vielas de Gibeá sem ferir os filhos de Israel.',
+  },
+  2: {
+    heroId: 'eleazar',
+    text: 'Doegue vigia o santuário de Nobe. Deixe os capitães blindados comigo, Davi.',
+  },
+  3: {
+    heroId: 'sama',
+    text: 'Os filisteus guardam a Cisterna de Belém com um shofar. Vou sabotar o alarme enquanto abrimos passagem.',
+  },
+  4: {
+    heroId: 'davi',
+    text: 'O rei entrou na caverna de En-Gedi. Não levantaremos a mão contra o ungido — apenas a ponta do seu manto.',
+  },
+  5: {
+    heroId: 'abisai',
+    text: 'Haquilá está cercada de fogueiras. Apaguemos os braseiros e coordenemos cada golpe em silêncio.',
+  },
+};
 
 interface SavedCheckpoint {
   heroes: Hero[];
@@ -57,6 +108,8 @@ export class GameEngine {
   public ripples: NoiseRipple[] = [];
   public particles: Particle[] = [];
   public projectiles: Projectile[] = [];
+  public footprints: Footprint[] = [];
+  public barks: SpeechBark[] = [];
 
   public camera: CameraState = { x: 0, y: 0, zoom: 1.0 };
   public time = 0;
@@ -75,10 +128,13 @@ export class GameEngine {
 
   public stats: LevelStats = this.freshStats();
   public messageBanner: GameStateSnapshot['messageBanner'] = null;
+  public activeDialogue: DialogueEntry | null = null;
+  public records: Record<number, MissionRecord> = {};
 
   private quickSaveData: SavedCheckpoint | null = null;
   private idSeq = 1;
   private stepNoiseAccum = 0;
+  private footprintAccum = 0;
   public sound: SoundEngine;
   private onStateChange?: (snap: GameStateSnapshot) => void;
 
@@ -86,7 +142,66 @@ export class GameEngine {
     this.levels = levels;
     this.sound = sound ?? new SoundEngine();
     this.onStateChange = onStateChange;
+    this.records = this.loadRecords();
     this.loadLevel(0, 'title');
+  }
+
+  private loadRecords(): Record<number, MissionRecord> {
+    try {
+      if (typeof localStorage === 'undefined') return {};
+      const raw = localStorage.getItem(RECORDS_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as Record<number, MissionRecord>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  private saveRecord(levelId: number, grade: string): void {
+    const rankOrder: Record<string, number> = { S: 4, A: 3, B: 2, C: 1 };
+    const existing = this.records[levelId];
+    const bestGrade =
+      existing && (rankOrder[existing.bestGrade] ?? 0) > (rankOrder[grade] ?? 0)
+        ? existing.bestGrade
+        : grade;
+    this.records[levelId] = {
+      completed: true,
+      bestGrade,
+      bestTime: existing ? Math.min(existing.bestTime, this.stats.elapsedTime) : this.stats.elapsedTime,
+      zeroAlarms: (existing?.zeroAlarms ?? false) || this.stats.alarmsTriggered === 0,
+    };
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(RECORDS_STORAGE_KEY, JSON.stringify(this.records));
+      }
+    } catch {
+      // Ignore storage quota / private mode issues
+    }
+  }
+
+  public addBark(hero: Hero, text: string): void {
+    const def = HERO_DEFS[hero.id];
+    // Replace any existing bark for this hero
+    this.barks = this.barks.filter((b) => b.speakerId !== hero.id);
+    this.barks.push({
+      id: `bark_${this.idSeq++}`,
+      speakerId: hero.id,
+      x: hero.x,
+      y: hero.y,
+      text,
+      color: def.accentColor,
+      age: 0,
+      life: 2.6,
+    });
+  }
+
+  public showDialogue(heroId: HeroId, text: string, duration = 5.5): void {
+    const def = HERO_DEFS[heroId];
+    this.activeDialogue = {
+      heroId,
+      speaker: `${def.name} — ${def.title}`,
+      text,
+      timer: duration,
+    };
   }
 
   private freshStats(): LevelStats {
@@ -153,6 +268,9 @@ export class GameEngine {
     this.ripples = [];
     this.particles = [];
     this.projectiles = [];
+    this.footprints = [];
+    this.barks = [];
+    this.activeDialogue = null;
     this.tacticalMode = false;
     this.paused = false;
     this.activeSkillSlot = null;
@@ -165,7 +283,7 @@ export class GameEngine {
 
     this.centerCameraOn(lvl.cameraStart.x, lvl.cameraStart.y);
     this.sound.setAlarmIntensity(0);
-    this.showBanner(`Fase ${lvl.id}: ${lvl.title} — ${lvl.scriptureRef}`, 'scripture', 5.0);
+    this.showBanner(`Fase ${lvl.id}: ${lvl.title} — ${lvl.scriptureRef}`, 'scripture', 4.5);
     this.emitState();
   }
 
@@ -173,6 +291,10 @@ export class GameEngine {
     this.phase = 'playing';
     this.sound.startMusic();
     this.sound.playSfx('select');
+    const opening = MISSION_OPENING_DIALOGUE[this.currentLevel.id];
+    if (opening) {
+      this.showDialogue(opening.heroId, opening.text, 6.5);
+    }
     this.emitState();
   }
 
@@ -260,6 +382,8 @@ export class GameEngine {
     hero.selected = true;
     this.activeSkillSlot = null;
     this.sound.playSfx('select');
+    const lines = HERO_BARKS[hero.id].select;
+    this.addBark(hero, lines[Math.floor(Math.random() * lines.length)]);
     this.emitState();
   }
 
@@ -993,6 +1117,8 @@ export class GameEngine {
       }
       this.sound.playSfx('objective');
       this.spawnFloatingText(prop.x, prop.y, `${prop.label ?? 'Objetivo'} concluído!`, '#fde047');
+      this.addBark(hero, HERO_BARKS[hero.id].objective);
+      this.showDialogue(hero.id, HERO_BARKS[hero.id].objective, 4.0);
       this.showBanner(`Objetivo cumprido: ${obj?.description ?? prop.label}`, 'success', 3.6);
       this.checkVictory();
       this.emitState();
@@ -1085,9 +1211,26 @@ export class GameEngine {
       if (this.messageBanner.timer <= 0) this.messageBanner = null;
     }
 
+    if (this.activeDialogue) {
+      this.activeDialogue.timer -= safeDt;
+      if (this.activeDialogue.timer <= 0) this.activeDialogue = null;
+    }
+
+    // Update floating hero speech barks (anchored to speaker)
+    for (let i = this.barks.length - 1; i >= 0; i--) {
+      const b = this.barks[i];
+      b.age += safeDt;
+      const h = this.heroes.find((hr) => hr.id === b.speakerId);
+      if (h) {
+        b.x = h.x;
+        b.y = h.y;
+      }
+      if (b.age >= b.life) this.barks.splice(i, 1);
+    }
+
     if (this.phase !== 'playing' || this.paused) return;
 
-    // Ambient fire embers even during tactical pause for living visual polish
+    // Ambient fire embers & desert dust/fireflies even during tactical pause
     if (Math.random() < safeDt * 14) {
       for (const p of this.props) {
         if ((p.type === 'brazier' || p.type === 'campfire') && p.lit !== false && Math.random() < 0.35) {
@@ -1108,11 +1251,37 @@ export class GameEngine {
         }
       }
     }
+    if (this.particles.length < 70 && Math.random() < safeDt * 4.5) {
+      const tod = this.currentLevel.timeOfDay;
+      const isNight = tod === 'night' || tod === 'midnight';
+      this.particles.push({
+        x: 1 + Math.random() * (this.currentLevel.width - 2),
+        y: 1 + Math.random() * (this.currentLevel.height - 2),
+        z: 0.3 + Math.random() * 1.1,
+        vx: (Math.random() - 0.3) * 0.4,
+        vy: (Math.random() - 0.5) * 0.25,
+        vz: (Math.random() - 0.4) * 0.15,
+        size: isNight ? 2.1 : 2.6,
+        color: isNight ? '#fde047' : '#e6cfa3',
+        alpha: isNight ? 0.65 : 0.32,
+        age: 0,
+        life: 2.8,
+        kind: isNight ? 'spark' : 'dust',
+      });
+    }
 
     // Freeze simulation in Tactical Planning Mode!
     if (this.tacticalMode) return;
 
     this.stats.elapsedTime += safeDt;
+
+    // Decay sand/dirt footprints
+    for (let i = this.footprints.length - 1; i >= 0; i--) {
+      this.footprints[i].age += safeDt;
+      if (this.footprints[i].age >= this.footprints[i].maxAge) {
+        this.footprints.splice(i, 1);
+      }
+    }
 
     // 1) Update Heroes
     this.updateHeroes(safeDt);
@@ -1120,7 +1289,7 @@ export class GameEngine {
     // 2) Update Projectiles
     this.updateProjectiles(safeDt);
 
-    // 3) Update Enemy AI
+    // 3) Update Enemy AI (with footprint tracking!)
     updateEnemiesAI(
       this.getCollisionContext(),
       this.enemies,
@@ -1195,7 +1364,8 @@ export class GameEngine {
           this.spawnFloatingText(enemy.x, enemy.y, 'Preso no Laço!', '#86efac');
           this.showBanner(`${enemy.name} caiu na armadilha de Sama!`, 'success', 2.8);
         },
-      }
+      },
+      this.footprints
     );
 
     // 4) Update Alarm intensity for dynamic soundtrack
@@ -1255,7 +1425,8 @@ export class GameEngine {
         }
         const tx = clamp(Math.floor(hero.x), 0, this.currentLevel.width - 1);
         const ty = clamp(Math.floor(hero.y), 0, this.currentLevel.height - 1);
-        const onShallow = this.currentLevel.tiles[ty][tx] === 'shallow';
+        const curTile = this.currentLevel.tiles[ty][tx];
+        const onShallow = curTile === 'shallow';
         if (onShallow) speed *= 0.78;
 
         const next = hero.path[0];
@@ -1271,6 +1442,24 @@ export class GameEngine {
           hero.y += (dy / d) * step;
           hero.facing = lerpAngle(hero.facing, Math.atan2(dy, dx), dt * 11);
           hero.animTime += dt * speed * 2.2;
+
+          // Walking or running upright on sand/dirt leaves trackable footprints (crouching leaves none!)
+          if (!hero.crouching && (curTile === 'sand' || curTile === 'dirt')) {
+            this.footprintAccum += dt;
+            if (this.footprintAccum > 0.34) {
+              this.footprintAccum = 0;
+              this.footprints.push({
+                id: `fp_${this.idSeq++}`,
+                x: hero.x,
+                y: hero.y,
+                facing: hero.facing,
+                age: 0,
+                maxAge: 9.0,
+                heroId: hero.id,
+              });
+              if (this.footprints.length > 48) this.footprints.shift();
+            }
+          }
 
           // Running or splashing in shallow water makes audible footsteps!
           if ((hero.running || (onShallow && !hero.crouching)) && !hero.inBush) {
@@ -1432,15 +1621,75 @@ export class GameEngine {
     }
   }
 
+  private computeGradeCode(): string {
+    if (this.stats.alarmsTriggered === 0 && this.stats.timesSpotted === 0) return 'S';
+    if (this.stats.alarmsTriggered === 0) return 'A';
+    if (this.stats.alarmsTriggered === 1) return 'B';
+    return 'C';
+  }
+
+  private computeContextHint(): string | null {
+    if (this.phase !== 'playing') return null;
+    const primary = this.getPrimaryHero();
+    if (!primary) return null;
+
+    if (this.activeSkillSlot) {
+      const sk = HERO_DEFS[primary.id].skills[this.activeSkillSlot];
+      return `Habilidade Armada [${this.activeSkillSlot}] ${sk.name} — Clique Esq. para usar • Clique Dir. para cancelar`;
+    }
+
+    if (this.hoveredEnemyId) {
+      const en = this.enemies.find((e) => e.id === this.hoveredEnemyId);
+      if (en) {
+        if (en.state === 'bound') {
+          return `Clique Esq.: Carregar ${en.name} (leve a um arbusto/poço para ocultar)`;
+        }
+        return `Clique Esq.: Imobilizar ${en.name} • Clique Dir.: Fixar cone e rota de patrulha`;
+      }
+    }
+
+    if (this.hoveredPropId) {
+      const pr = this.props.find((p) => p.id === this.hoveredPropId);
+      if (pr) {
+        if (primary.carryingEnemyId && (pr.type === 'bush' || pr.type === 'well')) {
+          return `Clique Esq.: Ocultar guarda carregado em ${pr.type === 'bush' ? 'arbusto' : 'poço'}`;
+        }
+        switch (pr.type) {
+          case 'brazier':
+            return `Clique Esq.: ${pr.lit !== false ? 'Apagar braseiro (reduz visão noturna)' : 'Reacender braseiro'}`;
+          case 'lever':
+            return `Clique Esq.: Acionar ${pr.label ?? 'alavanca do portão'}`;
+          case 'amphora_rack':
+            return 'Clique Esq. (ou Funda Q / Lança W): Derrubar ânforas sobre guardas próximos';
+          case 'alarm_horn':
+            return pr.sabotaged
+              ? 'Shofar já sabotado — guardas não podem soar alarme aqui'
+              : 'Clique Esq. (com Sama): Sabotar shofar de alarme';
+          case 'objective':
+            return `Clique Esq.: Cumprir objetivo — ${pr.label ?? 'Alvo da Missão'}`;
+          case 'extraction':
+            return `Clique Esq.: Mover esquadrão para ${pr.label ?? 'Zona de Extração'}`;
+          case 'bush':
+            return 'Arbusto: Entre agachado (C) para ficar oculto dos sentinelas';
+        }
+      }
+    }
+
+    if (primary.carryingEnemyId) {
+      return `Carregando guarda — Clique em um arbusto/poço para ocultar ou aperte G para soltar`;
+    }
+    return null;
+  }
+
   private checkVictory(): void {
     const required = this.objectives.filter((o) => !o.optional);
     if (required.every((o) => o.completed)) {
-      // Mark optional stealth objectives
       for (const o of this.objectives) {
         if (o.optional && o.type === 'no_alarm') {
           o.completed = this.stats.alarmsTriggered === 0;
         }
       }
+      this.saveRecord(this.currentLevel.id, this.computeGradeCode());
       this.unlockedLevels = Math.max(this.unlockedLevels, Math.min(this.levels.length, this.levelIndex + 2));
       this.phase = this.levelIndex === this.levels.length - 1 ? 'campaign_complete' : 'victory';
       this.sound.setAlarmIntensity(0);
@@ -1466,6 +1715,8 @@ export class GameEngine {
       ripples: this.ripples,
       particles: this.particles,
       projectiles: this.projectiles,
+      footprints: this.footprints,
+      barks: this.barks,
       camera: this.camera,
       time: this.time,
       tacticalMode: this.tacticalMode,
@@ -1507,9 +1758,13 @@ export class GameEngine {
       unlockedLevels: this.unlockedLevels,
       defeatReason: this.defeatReason,
       messageBanner: this.messageBanner ? { ...this.messageBanner } : null,
+      activeDialogue: this.activeDialogue ? { ...this.activeDialogue } : null,
+      contextHint: this.computeContextHint(),
       muted: this.sound.isMuted(),
+      musicMuted: this.sound.isMusicMuted(),
       showAllCones: this.showAllCones,
       hasQuickSave: this.quickSaveData !== null,
+      records: { ...this.records },
     };
   }
 

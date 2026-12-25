@@ -5,6 +5,7 @@ export class SoundEngine {
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private muted = false;
+  private musicMuted = false;
   private musicTimer: number | null = null;
   private musicStep = 0;
   private alarmIntensity = 0; // 0 calm, 1 tense, 2 alarm
@@ -31,11 +32,11 @@ export class SoundEngine {
     this.masterGain.connect(this.ctx.destination);
 
     this.musicGain = this.ctx.createGain();
-    this.musicGain.gain.value = 0.24;
+    this.musicGain.gain.value = this.musicMuted ? 0 : 0.25;
     this.musicGain.connect(this.masterGain);
 
     this.sfxGain = this.ctx.createGain();
-    this.sfxGain.gain.value = 0.65;
+    this.sfxGain.gain.value = 0.68;
     this.sfxGain.connect(this.masterGain);
   }
 
@@ -50,6 +51,17 @@ export class SoundEngine {
     return this.muted;
   }
 
+  public setMusicMuted(m: boolean): void {
+    this.musicMuted = m;
+    if (this.musicGain && this.ctx) {
+      this.musicGain.gain.setTargetAtTime(m ? 0 : 0.25, this.ctx.currentTime, 0.06);
+    }
+  }
+
+  public isMusicMuted(): boolean {
+    return this.musicMuted;
+  }
+
   public setAlarmIntensity(level: number): void {
     this.alarmIntensity = level;
   }
@@ -61,7 +73,7 @@ export class SoundEngine {
     const tick = () => {
       if (!this.isPlayingMusic) return;
       this.playMusicBeat();
-      const tempoMs = this.alarmIntensity >= 2 ? 250 : this.alarmIntensity === 1 ? 340 : 440;
+      const tempoMs = this.alarmIntensity >= 2 ? 240 : this.alarmIntensity === 1 ? 330 : 430;
       this.musicTimer = window.setTimeout(tick, tempoMs);
     };
     tick();
@@ -76,7 +88,7 @@ export class SoundEngine {
   }
 
   private playMusicBeat(): void {
-    if (!this.ctx || !this.musicGain || this.muted || this.ctx.state !== 'running') return;
+    if (!this.ctx || !this.musicGain || this.muted || this.musicMuted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const step = this.musicStep++;
 
@@ -88,7 +100,7 @@ export class SoundEngine {
       osc.type = 'sawtooth';
       osc.frequency.value = 73.42; // D2
       filter.type = 'lowpass';
-      filter.frequency.value = this.alarmIntensity >= 2 ? 320 : 190;
+      filter.frequency.value = this.alarmIntensity >= 2 ? 340 : 195;
       gain.gain.setValueAtTime(0.001, now);
       gain.gain.linearRampToValueAtTime(0.24, now + 0.35);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 3.2);
@@ -106,18 +118,41 @@ export class SoundEngine {
       this.playDrumHit(now, drumVel, step % 4 === 0 ? 92 : 155);
     }
 
+    // Subtle desert tambourine/shaker accent on off-beats during tension/alarm
+    if (this.alarmIntensity >= 1 && step % 2 === 1) {
+      this.playShaker(now, this.alarmIntensity >= 2 ? 0.14 : 0.07);
+    }
+
     // Plucked Oud / Kinnor harp modal motif
     const melodyIdx = [0, -1, 2, 3, 4, -1, 3, 2, 1, -1, 0, 4, 5, 4, 2, 0][step % 16];
     if (melodyIdx >= 0 && (this.alarmIntensity < 2 || step % 2 === 0)) {
       const freq = this.hijazLow[melodyIdx];
-      this.playPluckedString(now, freq, 0.22, 1.15);
+      this.playPluckedString(now, freq, 0.23, 1.15);
     }
 
     // Haunting Ney flute phrase on calm stealth
     if (this.alarmIntensity === 0 && step % 16 === 6) {
       const fluteFreq = this.hijazHigh[(step / 16) % 2 === 0 ? 4 : 2];
-      this.playFluteNote(now, fluteFreq, 1.9, 0.14);
+      this.playFluteNote(now, fluteFreq, 1.9, 0.15);
     }
+  }
+
+  private playShaker(now: number, vol: number): void {
+    if (!this.ctx || !this.musicGain) return;
+    const count = Math.floor(this.ctx.sampleRate * 0.045);
+    const buf = this.ctx.createBuffer(1, count, this.ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < count; i++) d[i] = Math.random() * 2 - 1;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 5500;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+    src.connect(hp).connect(g).connect(this.musicGain);
+    src.start(now);
   }
 
   private playDrumHit(now: number, vel: number, pitch: number): void {

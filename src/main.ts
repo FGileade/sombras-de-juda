@@ -360,7 +360,7 @@ function renderUI(snap: GameStateSnapshot): void {
   }
 
   if (snap.phase === 'title') {
-    overlayRoot.innerHTML = renderTitleScreen();
+    overlayRoot.innerHTML = renderTitleScreen(snap);
   } else if (snap.phase === 'briefing') {
     overlayRoot.innerHTML = renderBriefingModal(snap);
   } else if (snap.phase === 'victory') {
@@ -376,17 +376,24 @@ function renderUI(snap: GameStateSnapshot): void {
   bindOverlayEvents(snap);
 }
 
-function renderTitleScreen(): string {
+function renderTitleScreen(snap: GameStateSnapshot): string {
   const cards = levels
-    .map(
-      (lvl, idx) => `
+    .map((lvl, idx) => {
+      const rec = snap.records[lvl.id];
+      const badge = rec?.completed
+        ? `<span class="mission-medal">★ ${rec.bestGrade}</span>`
+        : '';
+      return `
       <button class="mission-card" data-start-level="${idx}">
-        <div class="mission-card-num">Fase ${lvl.id}</div>
+        <div class="mission-card-top">
+          <div class="mission-card-num">Fase ${lvl.id}</div>
+          ${badge}
+        </div>
         <div class="mission-card-title">${lvl.title}</div>
         <div class="mission-card-ref">${lvl.scriptureRef}</div>
       </button>
-    `
-    )
+    `;
+    })
     .join('');
 
   return `
@@ -496,7 +503,7 @@ function renderDefeatModal(snap: GameStateSnapshot): string {
         </div>
         <p class="modal-body-text" style="color:#fecaca;">${snap.defeatReason}</p>
         <div class="tip-box">
-          Use o agachamento (C), fixe cones de visão com o botão direito, oculte sentinelas nos arbustos e use o Modo Tático (ESPAÇO) para sincronizar o grupo!
+          Use o agachamento (C) para não deixar pegadas e ficar invisível na zona listrada, fixe cones e rotas com o botão direito e sincronize ataques no Modo Tático (ESPAÇO)!
         </div>
         <div class="modal-footer">
           <button class="btn" id="btn-back-title">MENU</button>
@@ -518,11 +525,11 @@ function renderHelpModal(): string {
         </div>
         <div class="controls-grid">
           <div class="ctrl-row"><span>Mover / Interagir / Golpe (E)</span><span class="kbd">Clique Esq.</span></div>
-          <div class="ctrl-row"><span>Correr (faz ruído!)</span><span class="kbd">Duplo Clique</span></div>
-          <div class="ctrl-row"><span>Fixar Cone de Visão / Mover Câmera</span><span class="kbd">Clique Dir.</span></div>
+          <div class="ctrl-row"><span>Correr (faz ruído e pegadas!)</span><span class="kbd">Duplo Clique</span></div>
+          <div class="ctrl-row"><span>Fixar Cone + Rota / Mover Câmera</span><span class="kbd">Clique Dir.</span></div>
           <div class="ctrl-row"><span>Selecionar vários heróis</span><span class="kbd">Arrastar Caixa / A</span></div>
           <div class="ctrl-row"><span>Selecionar Herói 1–4 / Alternar</span><span class="kbd">1 2 3 4 / TAB</span></div>
-          <div class="ctrl-row"><span>Agachar (invisível na zona listrada)</span><span class="kbd">C</span></div>
+          <div class="ctrl-row"><span>Agachar (sem pegadas, invisível na zona listrada)</span><span class="kbd">C</span></div>
           <div class="ctrl-row"><span>Habilidades do Herói</span><span class="kbd">Q • W • E</span></div>
           <div class="ctrl-row"><span>Modo Tático (Plano Coordenado)</span><span class="kbd">ESPAÇO</span></div>
           <div class="ctrl-row"><span>Executar Plano Sincronizado</span><span class="kbd">ENTER</span></div>
@@ -596,6 +603,20 @@ function renderHUD(snap: GameStateSnapshot): void {
     })
     .join('');
 
+  const dialogueHtml = snap.activeDialogue
+    ? `<div class="dialogue-strip">
+        <img src="${HERO_DEFS[snap.activeDialogue.heroId].portrait}" alt="${snap.activeDialogue.speaker}" />
+        <div>
+          <div class="dialogue-speaker">${snap.activeDialogue.speaker}</div>
+          <div class="dialogue-text">“${snap.activeDialogue.text}”</div>
+        </div>
+      </div>`
+    : '';
+
+  const contextHtml = snap.contextHint
+    ? `<div class="context-hint-bar">${snap.contextHint}</div>`
+    : '';
+
   hudRoot.innerHTML = `
     <div class="hud-panel hud-top-left">
       <div class="hud-mission-title">
@@ -639,12 +660,16 @@ function renderHUD(snap: GameStateSnapshot): void {
         </button>
         <button class="btn btn-sm" id="hud-save" title="Salvamento Rápido (F5)">💾 F5</button>
         <button class="btn btn-sm" id="hud-load" title="Carregar Posição (F9)">↩ F9</button>
-        <button class="btn btn-sm" id="hud-mute" title="Mutar/Ativar Áudio (M)">${snap.muted ? '🔇' : '🔊'}</button>
+        <button class="btn btn-sm" id="hud-music" title="Ligar/Desligar Música">${snap.musicMuted ? '🎵✕' : '🎵'}</button>
+        <button class="btn btn-sm" id="hud-mute" title="Mutar/Ativar Áudio Geral (M)">${snap.muted ? '🔇' : '🔊'}</button>
         <button class="btn btn-sm" id="hud-help" title="Controles (H)">?</button>
         <button class="btn btn-sm" id="hud-restart" title="Reiniciar Fase (R)">↻</button>
         <button class="btn btn-sm" id="hud-menu" title="Menu e Fases">☰</button>
       </div>
     </div>
+
+    ${dialogueHtml}
+    ${contextHtml}
 
     <div class="hud-bottom-dock">
       <div class="hud-bottom-left">
@@ -698,6 +723,10 @@ function renderHUD(snap: GameStateSnapshot): void {
   });
   document.getElementById('hud-save')?.addEventListener('click', () => engine.quickSave());
   document.getElementById('hud-load')?.addEventListener('click', () => engine.quickLoad());
+  document.getElementById('hud-music')?.addEventListener('click', () => {
+    engine.sound.setMusicMuted(!engine.sound.isMusicMuted());
+    engine.emitState();
+  });
   document.getElementById('hud-mute')?.addEventListener('click', () => {
     engine.sound.setMuted(!engine.sound.isMuted());
     engine.emitState();

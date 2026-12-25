@@ -43,10 +43,10 @@ Jogo original de **estratégia tática e furtividade em tempo real com câmera i
 
 ## Tecnologias Utilizadas
 
-- **TypeScript 5.7** + **Vite 6.4** (build estático otimizado em nuvem)
-- **HTML5 Canvas 2D** (renderizador isométrico próprio com raycasting de cones de visão em duas zonas, iluminação dinâmica noturna por braseiros/fogueiras e minimapa em tempo real)
-- **Web Audio API** (síntese procedural de trilha modal judaica em escala D Hijaz dinâmica por nível de alarme + efeitos sonoros foley)
-- **Vitest 2.1** (testes automatizados de projeção isométrica, LOS, IA, furtividade e navegabilidade das 5 fases)
+- **TypeScript 5.7** + **Vite 6.4** (build estático otimizado em nuvem com inline das ilustrações)
+- **HTML5 Canvas 2D + Atlas de Texturas HD Procedural** (ladrilhos pré-processados com alvenaria, musgo, paralelepípedos, areia ondulada, tapete brocado, sombras projetadas, raycasting de cones de visão em duas zonas, prévia de rotas de patrulha, rastreamento de pegadas na areia/terra, iluminação noturna dinâmica e minimapa interativo)
+- **Web Audio API** (síntese procedural de trilha modal judaica em escala D Hijaz dinâmica por nível de alarme + percussão/shaker + efeitos sonoros foley + controle separado de música/áudio)
+- **Vitest 2.1** (14 testes automatizados cobrindo projeção isométrica, LOS, furtividade, pegadas, diálogos, medalhas e integridade/navegabilidade das 5 fases)
 - **GitHub Pages** (hospedagem estática gratuita)
 
 ## Recursos Open Source e Licenças
