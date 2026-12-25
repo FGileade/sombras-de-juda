@@ -85,7 +85,7 @@ export const HERO_DEFS: Record<HeroId, HeroDef> = {
       },
       E: {
         slot: 'E',
-        name: 'Imobilização Rápida',
+        name: 'Golpe Relâmpago',
         shortDesc: 'Derrubada furtiva ultrarrápida; carrega corpos com agilidade dobrada.',
         cooldown: 1.2,
         range: 1.85,
@@ -110,7 +110,7 @@ export const HERO_DEFS: Record<HeroId, HeroDef> = {
     skills: {
       Q: {
         slot: 'Q',
-        name: 'Assobio de Emboscada',
+        name: 'Assobio Tático',
         shortDesc: 'Atrai um único guarda próximo diretamente para a posição de Eleazar.',
         cooldown: 3.0,
         range: 6.5,

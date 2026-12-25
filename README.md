@@ -55,8 +55,8 @@ Jogo original de **estratégia tática e furtividade em tempo real com câmera i
 - **TypeScript** — Apache-2.0 License
 - **Vitest** — MIT License
 - **Google Fonts (`Cinzel`, `Crimson Pro`, `Inter`)** — SIL Open Font License (OFL 1.1)
-- **Artes de capa e retratos dos 4 heróis** — Ilustrações originais geradas por IA durante o desafio (sem uso de ativos proprietários de terceiros).
-- **Motor isométrico, sprites procedurais, mapas, IA e áudio** — 100% código original sob MIT License.
+- **Artes pintadas originais (geradas por IA durante o desafio e recortadas em WebP com canal alfa):** capa principal (`title_banner.jpg`), 4 retratos dos heróis (`portrait_*.jpg`) e 6 sprites isométricos arquitetônicos/vegetação (`prop_house.webp`, `prop_tent_red.webp`, `prop_tent_blue.webp`, `prop_watchtower.webp`, `prop_tree_olive.webp`, `prop_bush.webp`), sem uso de ativos de jogos comerciais.
+- **Motor isométrico, atlas de texturas HD, mapas, IA e áudio procedural** — 100% código original sob MIT License.
 
 ## Como Executar Localmente
 

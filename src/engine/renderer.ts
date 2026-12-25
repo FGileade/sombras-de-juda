@@ -22,6 +22,7 @@ import {
   worldToScreen,
   type WorldCollisionContext,
 } from './iso';
+import { createSpriteBank, type SpriteBank } from './sprites';
 import { HDTextureAtlas } from './textures';
 
 export interface CameraState {
@@ -58,6 +59,7 @@ export class IsometricRenderer {
   private lightCanvas: HTMLCanvasElement;
   private lightCtx: CanvasRenderingContext2D;
   private atlas: HDTextureAtlas;
+  private sprites: SpriteBank;
   private stripePatternGreen: CanvasPattern | null = null;
   private stripePatternYellow: CanvasPattern | null = null;
   private stripePatternRed: CanvasPattern | null = null;
@@ -68,6 +70,7 @@ export class IsometricRenderer {
     if (!lctx) throw new Error('2D context unavailable');
     this.lightCtx = lctx;
     this.atlas = new HDTextureAtlas();
+    this.sprites = createSpriteBank();
     this.initStripePatterns();
   }
 
@@ -100,7 +103,7 @@ export class IsometricRenderer {
     const { level, camera, time } = data;
     ctx.save();
 
-    // Rich atmospheric sky/void backdrop gradient
+    // Rich atmospheric Judean backdrop gradient
     const bg = ctx.createLinearGradient(0, 0, 0, height);
     const [topCol, botCol] = this.getBackdropColors(level.timeOfDay);
     bg.addColorStop(0, topCol);
@@ -112,6 +115,9 @@ export class IsometricRenderer {
     ctx.translate(width * 0.5, height * 0.5);
     ctx.scale(camera.zoom, camera.zoom);
     ctx.translate(-camera.x, -camera.y);
+
+    // 0) Seamless extended outer Judean wilderness apron (eliminates floating-box void!)
+    this.drawOuterWilderness(ctx, level);
 
     // 1) Textured HD Ground Tiles + Animated Water Caustics
     this.drawGroundTiles(ctx, level, time);
@@ -128,7 +134,7 @@ export class IsometricRenderer {
     // 5) Raycasted Dual-Zone Vision Cones on ground plane
     this.drawVisionCones(ctx, data);
 
-    // 6) Depth-Sorted 3D World (textured walls/cliffs, architectural props, articulated characters)
+    // 6) Depth-Sorted 3D World (textured walls/cliffs, hand-painted sprites, articulated characters)
     this.drawDepthSortedWorld(ctx, data);
 
     // 7) Hero Movement Paths & Tactical Showdown Queued Plan Arrows ABOVE canopies
@@ -144,25 +150,50 @@ export class IsometricRenderer {
 
     ctx.restore();
 
-    // 10) Dynamic Atmospheric Lighting & Warm Fire Halos
+    // 10) Dynamic Atmospheric Lighting, Warm Fire Halos & Dawn/Oasis Sunbeams
     this.drawAtmosphereLighting(ctx, width, height, data);
 
     // 11) Tactical Showdown Frame / Alarm Vignette / Box Selection
     this.drawScreenOverlays(ctx, width, height, data);
   }
 
+  private drawOuterWilderness(ctx: CanvasRenderingContext2D, level: LevelDefinition): void {
+    const pad = 7;
+    const outerTile = level.timeOfDay === 'night' || level.timeOfDay === 'midnight' ? 'dirt' : 'sand';
+    ctx.save();
+    for (let y = -pad; y < level.height + pad; y++) {
+      for (let x = -pad; x < level.width + pad; x++) {
+        if (x >= 0 && y >= 0 && x < level.width && y < level.height) continue;
+        const distOut = Math.max(
+          0,
+          -x,
+          -y,
+          x - (level.width - 1),
+          y - (level.height - 1)
+        );
+        const alpha = Math.max(0.08, 0.72 - distOut * 0.1);
+        const top = worldToScreen(x, y, 0);
+        const isPatchGrass = ((x * 13 + y * 29) & 7) === 0;
+        const sprite = this.atlas.getTileSprite(isPatchGrass ? 'grass' : outerTile, x + 20, y + 20);
+        ctx.globalAlpha = alpha;
+        ctx.drawImage(sprite.img, top.x - sprite.ax, top.y - sprite.ay);
+      }
+    }
+    ctx.restore();
+  }
+
   private getBackdropColors(tod: TimeOfDay): [string, string] {
     switch (tod) {
       case 'midnight':
-        return ['#060b16', '#101a2e'];
+        return ['#09101f', '#152036'];
       case 'night':
-        return ['#0a1222', '#17233b'];
+        return ['#0d1729', '#1b2942'];
       case 'dawn':
-        return ['#261b1c', '#3e2920'];
+        return ['#382622', '#523626'];
       case 'dusk':
-        return ['#241517', '#3b211a'];
+        return ['#311c1c', '#4c2a1e'];
       case 'day':
-        return ['#2d2318', '#423322'];
+        return ['#453422', '#614930'];
     }
   }
 
@@ -196,7 +227,6 @@ export class IsometricRenderer {
           continue;
         }
 
-        // Elevated tiles still draw a sand/dirt ground base beneath them so zero seams ever appear
         const baseType =
           tile === 'wall' || tile === 'low_wall' || tile === 'cliff' ? 'dirt' : tile;
         const sprite = this.atlas.getTileSprite(baseType, x, y);
@@ -209,7 +239,7 @@ export class IsometricRenderer {
             (y > 0 && (level.tiles[y - 1][x] === 'wall' || level.tiles[y - 1][x] === 'cliff'));
           if (nwWall) {
             this.drawIsoDiamond(ctx, x, y, 0, 1);
-            ctx.fillStyle = 'rgba(12, 8, 4, 0.16)';
+            ctx.fillStyle = 'rgba(12, 8, 4, 0.2)';
             ctx.fill();
           }
         }
@@ -696,208 +726,88 @@ export class IsometricRenderer {
       case 'house': {
         const w = p.w ?? 2.2;
         const h = p.h ?? 2.2;
-        const zh = p.height ?? 2.4;
-        this.drawIsoBox(ctx, p.x, p.y, w, h, zh, '#dfd0b4', '#c2ab88', '#968062');
-        this.drawIsoBox(ctx, p.x, p.y, w * 0.88, h * 0.88, 0.16, '#b8a282', '#9e896b', '#7d6b52', zh);
-
-        // Exposed Iron-Age Judean cedar roof beam ends along right eaves
-        for (let i = -1; i <= 1; i++) {
-          const bm = worldToScreen(p.x + w * 0.5, p.y + i * h * 0.28, zh - 0.18);
-          ctx.fillStyle = '#5c3c22';
-          ctx.fillRect(bm.x - 1, bm.y - 2, 7, 4);
+        const img = this.sprites.house;
+        if (img.complete && img.naturalWidth > 0) {
+          const drawW = Math.max(w, h) * TILE_W * 1.12;
+          const drawH = (drawW * img.naturalHeight) / img.naturalWidth;
+          // Soft architectural ground shadow
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+          ctx.beginPath();
+          ctx.ellipse(pos.x + 14, pos.y + 8, drawW * 0.44, drawW * 0.21, 0.05, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.drawImage(img, pos.x - drawW * 0.5, pos.y - drawH * 0.72, drawW, drawH);
+          // Warm flickering window glow halo
+          const winX = pos.x + drawW * 0.22;
+          const winY = pos.y - drawH * 0.16;
+          const wg = ctx.createRadialGradient(winX, winY, 2, winX, winY, 26);
+          wg.addColorStop(0, 'rgba(255, 205, 85, 0.42)');
+          wg.addColorStop(1, 'rgba(255, 155, 40, 0)');
+          ctx.fillStyle = wg;
+          ctx.beginPath();
+          ctx.arc(winX, winY, 26, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          const zh = p.height ?? 2.4;
+          this.drawIsoBox(ctx, p.x, p.y, w, h, zh, '#dfd0b4', '#c2ab88', '#968062');
         }
-
-        // Woven linen rooftop pergola canopy
-        const p1 = worldToScreen(p.x - w * 0.28, p.y - h * 0.25, zh + 0.55);
-        const p2 = worldToScreen(p.x + w * 0.24, p.y - h * 0.25, zh + 0.55);
-        const p3 = worldToScreen(p.x + w * 0.24, p.y + h * 0.15, zh + 0.45);
-        const p4 = worldToScreen(p.x - w * 0.28, p.y + h * 0.15, zh + 0.45);
-        ctx.fillStyle = 'rgba(166, 98, 56, 0.82)';
-        ctx.beginPath();
-        ctx.moveTo(p1.x, p1.y);
-        ctx.lineTo(p2.x, p2.y);
-        ctx.lineTo(p3.x, p3.y);
-        ctx.lineTo(p4.x, p4.y);
-        ctx.closePath();
-        ctx.fill();
-        ctx.strokeStyle = '#5c3c22';
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-
-        // Arched wooden doorway with bronze studs
-        const door = worldToScreen(p.x + w * 0.12, p.y + h * 0.5, 0.55);
-        ctx.fillStyle = '#3f2614';
-        ctx.beginPath();
-        ctx.roundRect(door.x - 10, door.y - 14, 18, 26, [9, 9, 0, 0]);
-        ctx.fill();
-        ctx.strokeStyle = '#735334';
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-
-        // Warm lit shuttered window + subtle light spill
-        const win = worldToScreen(p.x + w * 0.5, p.y + h * 0.05, 1.38);
-        const wg = ctx.createRadialGradient(win.x, win.y, 1, win.x, win.y, 20);
-        wg.addColorStop(0, 'rgba(255, 208, 92, 0.5)');
-        wg.addColorStop(1, 'rgba(255, 170, 50, 0)');
-        ctx.fillStyle = wg;
-        ctx.beginPath();
-        ctx.arc(win.x, win.y, 20, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#fbbf24';
-        ctx.fillRect(win.x - 6, win.y - 6, 12, 12);
-        ctx.strokeStyle = '#4a321a';
-        ctx.lineWidth = 1.6;
-        ctx.strokeRect(win.x - 6, win.y - 6, 12, 12);
-        ctx.beginPath();
-        ctx.moveTo(win.x, win.y - 6);
-        ctx.lineTo(win.x, win.y + 6);
-        ctx.stroke();
         break;
       }
 
       case 'tent': {
         const w = p.w ?? 1.9;
         const h = p.h ?? 1.7;
-        const mainColor = p.color ?? '#9d3b2c';
-        const darkColor = '#4f1e17';
-        const peak = worldToScreen(p.x, p.y, 2.15);
-        const cN = worldToScreen(p.x - w * 0.5, p.y - h * 0.5, 0.38);
-        const cE = worldToScreen(p.x + w * 0.5, p.y - h * 0.5, 0.38);
-        const cS = worldToScreen(p.x + w * 0.5, p.y + h * 0.5, 0.38);
-        const cW = worldToScreen(p.x - w * 0.5, p.y + h * 0.5, 0.38);
-        const bS = worldToScreen(p.x + w * 0.5, p.y + h * 0.5, 0);
-        const bW = worldToScreen(p.x - w * 0.5, p.y + h * 0.5, 0);
-        const bE = worldToScreen(p.x + w * 0.5, p.y - h * 0.5, 0);
-
-        // Ground shadow
-        ctx.fillStyle = 'rgba(0,0,0,0.3)';
-        ctx.beginPath();
-        ctx.ellipse(pos.x + 10, pos.y + 5, w * 28, h * 14, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Taut guy-ropes to wooden stakes
-        ctx.strokeStyle = 'rgba(218, 198, 158, 0.55)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(cW.x, cW.y);
-        ctx.lineTo(bW.x - 10, bW.y + 4);
-        ctx.moveTo(cE.x, cE.y);
-        ctx.lineTo(bE.x + 10, bE.y + 4);
-        ctx.moveTo(cS.x, cS.y);
-        ctx.lineTo(bS.x, bS.y + 9);
-        ctx.stroke();
-
-        // Skirting walls + dark tent entrance flap
-        ctx.fillStyle = '#ddd0b4';
-        ctx.beginPath();
-        ctx.moveTo(cW.x, cW.y);
-        ctx.lineTo(cS.x, cS.y);
-        ctx.lineTo(bS.x, bS.y);
-        ctx.lineTo(bW.x, bW.y);
-        ctx.closePath();
-        ctx.fill();
-
-        // Open dark doorway triangle on front-left wall
-        const midFrontTop = { x: (cW.x + cS.x) * 0.5, y: (cW.y + cS.y) * 0.5 };
-        const midFrontBot = { x: (bW.x + bS.x) * 0.5, y: (bW.y + bS.y) * 0.5 };
-        ctx.fillStyle = '#1f1510';
-        ctx.beginPath();
-        ctx.moveTo(midFrontTop.x, midFrontTop.y - 2);
-        ctx.lineTo(midFrontBot.x - 8, midFrontBot.y - 2);
-        ctx.lineTo(midFrontBot.x + 8, midFrontBot.y + 3);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.fillStyle = '#b4a183';
-        ctx.beginPath();
-        ctx.moveTo(cS.x, cS.y);
-        ctx.lineTo(cE.x, cE.y);
-        ctx.lineTo(bE.x, bE.y);
-        ctx.lineTo(bS.x, bS.y);
-        ctx.closePath();
-        ctx.fill();
-
-        // Pitched woven canopy with gold stripe ribs
-        const faces = [
-          { pts: [peak, cN, cW], col: mainColor },
-          { pts: [peak, cN, cE], col: darkColor },
-          { pts: [peak, cW, cS], col: mainColor },
-          { pts: [peak, cS, cE], col: darkColor },
-        ];
-        for (const f of faces) {
+        const isRed = !p.color || p.color.includes('99') || p.color.includes('7f') || p.color.includes('9d') || p.color.includes('6b');
+        const img = isRed ? this.sprites.tentRed : this.sprites.tentBlue;
+        if (img.complete && img.naturalWidth > 0) {
+          const drawW = Math.max(w, h) * TILE_W * 1.24;
+          const drawH = (drawW * img.naturalHeight) / img.naturalWidth;
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
           ctx.beginPath();
-          ctx.moveTo(f.pts[0].x, f.pts[0].y);
-          ctx.lineTo(f.pts[1].x, f.pts[1].y);
-          ctx.lineTo(f.pts[2].x, f.pts[2].y);
-          ctx.closePath();
-          ctx.fillStyle = f.col;
+          ctx.ellipse(pos.x + 10, pos.y + 8, drawW * 0.42, drawW * 0.2, 0, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = 'rgba(245, 212, 130, 0.42)';
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
+          ctx.drawImage(img, pos.x - drawW * 0.5, pos.y - drawH * 0.72, drawW, drawH);
+        } else {
+          this.drawIsoBox(ctx, p.x, p.y, w, h, 1.8, p.color ?? '#9d3b2c', '#7a2b20', '#5a1e16');
         }
-
-        // Fluttering gold pennant
-        ctx.strokeStyle = '#6b4c28';
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        ctx.moveTo(peak.x, peak.y);
-        ctx.lineTo(peak.x, peak.y - 18);
-        ctx.stroke();
-        const flutter = Math.sin(time * 4.5 + p.x) * 3.5;
-        ctx.fillStyle = '#eab308';
-        ctx.beginPath();
-        ctx.moveTo(peak.x, peak.y - 18);
-        ctx.lineTo(peak.x + 16, peak.y - 15 + flutter);
-        ctx.lineTo(peak.x, peak.y - 10);
-        ctx.closePath();
-        ctx.fill();
         break;
       }
 
       case 'watchtower': {
-        this.drawIsoBox(ctx, p.x, p.y, 1.35, 1.35, 2.85, '#a88152', '#82603a', '#604528');
-        // Timber cross-braces
-        const tl = worldToScreen(p.x - 0.65, p.y + 0.65, 2.4);
-        const br = worldToScreen(p.x + 0.65, p.y + 0.65, 0.2);
-        const tr = worldToScreen(p.x + 0.65, p.y + 0.65, 2.4);
-        const bl = worldToScreen(p.x - 0.65, p.y + 0.65, 0.2);
-        ctx.strokeStyle = '#473019';
-        ctx.lineWidth = 2.2;
-        ctx.beginPath();
-        ctx.moveTo(tl.x, tl.y);
-        ctx.lineTo(br.x, br.y);
-        ctx.moveTo(tr.x, tr.y);
-        ctx.lineTo(bl.x, bl.y);
-        ctx.stroke();
-        // Top lookout parapet platform
-        this.drawIsoBox(ctx, p.x, p.y, 1.65, 1.65, 0.42, '#c49b68', '#967146', '#6e5130', 2.85);
+        const img = this.sprites.watchtower;
+        if (img.complete && img.naturalWidth > 0) {
+          const drawW = 132;
+          const drawH = (drawW * img.naturalHeight) / img.naturalWidth;
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+          ctx.beginPath();
+          ctx.ellipse(pos.x + 16, pos.y + 8, 56, 26, 0.08, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.drawImage(img, pos.x - drawW * 0.5, pos.y - drawH * 0.84, drawW, drawH);
+        } else {
+          this.drawIsoBox(ctx, p.x, p.y, 1.35, 1.35, 2.85, '#a88152', '#82603a', '#604528');
+        }
         break;
       }
 
       case 'bush': {
-        const sway = Math.sin(time * 2.1 + p.x * 1.7) * 1.8;
-        ctx.fillStyle = 'rgba(0,0,0,0.26)';
+        const sway = Math.sin(time * 2.0 + p.x * 1.7) * 1.5;
+        ctx.fillStyle = 'rgba(0,0,0,0.28)';
         ctx.beginPath();
-        ctx.ellipse(pos.x, pos.y + 4, 25, 12.5, 0, 0, Math.PI * 2);
+        ctx.ellipse(pos.x + 3, pos.y + 5, 30, 14, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        const blobs = [
-          { dx: -12, dy: -6, r: 12, c: '#324a23' },
-          { dx: 11, dy: -5, r: 11.5, c: '#3f5b2d' },
-          { dx: 0, dy: -13, r: 13.5, c: '#54733c' },
-          { dx: -5, dy: -3, r: 10.5, c: '#486633' },
-          { dx: 6, dy: -10, r: 9.5, c: '#6e904d' },
-          { dx: -2, dy: -16, r: 7.5, c: '#81a45c' },
-        ];
-        for (const b of blobs) {
-          ctx.fillStyle = b.c;
+        const img = this.sprites.bush;
+        if (img.complete && img.naturalWidth > 0) {
+          const drawW = 76;
+          const drawH = (drawW * img.naturalHeight) / img.naturalWidth;
+          ctx.drawImage(img, pos.x - drawW * 0.5 + sway * 0.5, pos.y - drawH * 0.76, drawW, drawH);
+        } else {
+          ctx.fillStyle = '#486633';
           ctx.beginPath();
-          ctx.arc(pos.x + b.dx + sway, pos.y + b.dy, b.r, 0, Math.PI * 2);
+          ctx.arc(pos.x, pos.y - 8, 16, 0, Math.PI * 2);
           ctx.fill();
         }
         if ((p.hiddenBodies ?? 0) > 0) {
-          this.drawFloatingTag(ctx, pos.x, pos.y - 30, `${p.hiddenBodies} oculto(s)`, '#fde68a');
+          this.drawFloatingTag(ctx, pos.x, pos.y - 36, `${p.hiddenBodies} oculto(s)`, '#fde68a');
         }
         break;
       }
@@ -905,32 +815,26 @@ export class IsometricRenderer {
       case 'tree_olive':
       case 'tree_palm':
       case 'tree_cypress': {
-        const sway = Math.sin(time * 1.8 + p.x) * 2.4;
-        ctx.fillStyle = 'rgba(0,0,0,0.28)';
+        const sway = Math.sin(time * 1.8 + p.x) * 2.2;
+        ctx.fillStyle = 'rgba(0,0,0,0.32)';
         ctx.beginPath();
-        ctx.ellipse(pos.x + 10, pos.y + 4, 28, 14, 0, 0, Math.PI * 2);
+        ctx.ellipse(pos.x + 12, pos.y + 6, 36, 17, 0, 0, Math.PI * 2);
         ctx.fill();
 
         if (p.type === 'tree_olive') {
-          ctx.strokeStyle = '#5c4128';
-          ctx.lineWidth = 8;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(pos.x, pos.y);
-          ctx.quadraticCurveTo(pos.x - 5, pos.y - 20, pos.x + 2, pos.y - 38);
-          ctx.stroke();
-
-          const canopy = [
-            { dx: -16, dy: -41, r: 17, c: '#435934' },
-            { dx: 15, dy: -39, r: 16, c: '#50693f' },
-            { dx: 0, dy: -52, r: 19, c: '#647f4f' },
-            { dx: -8, dy: -49, r: 13, c: '#7e9968' },
-            { dx: 7, dy: -53, r: 11, c: '#92ad7b' },
-          ];
-          for (const c of canopy) {
-            ctx.fillStyle = c.c;
+          const img = this.sprites.treeOlive;
+          if (img.complete && img.naturalWidth > 0) {
+            const drawW = 136;
+            const drawH = (drawW * img.naturalHeight) / img.naturalWidth;
+            ctx.save();
+            ctx.translate(pos.x, pos.y + 8);
+            ctx.transform(1, 0, sway * 0.008, 1, 0, 0);
+            ctx.drawImage(img, -drawW * 0.5, -drawH * 0.92, drawW, drawH);
+            ctx.restore();
+          } else {
+            ctx.fillStyle = '#50693f';
             ctx.beginPath();
-            ctx.arc(pos.x + c.dx + sway, pos.y + c.dy, c.r, 0, Math.PI * 2);
+            ctx.arc(pos.x, pos.y - 44, 24, 0, Math.PI * 2);
             ctx.fill();
           }
         } else if (p.type === 'tree_palm') {
@@ -1715,66 +1619,94 @@ export class IsometricRenderer {
   ): void {
     const { level, props, camera, time } = data;
     const tod = level.timeOfDay;
-    if (tod === 'day') return;
 
-    if (this.lightCanvas.width !== width || this.lightCanvas.height !== height) {
-      this.lightCanvas.width = width;
-      this.lightCanvas.height = height;
-    }
-    const lctx = this.lightCtx;
-    lctx.clearRect(0, 0, width, height);
-
-    const tintMap: Record<Exclude<TimeOfDay, 'day'>, string> = {
-      midnight: 'rgba(6, 12, 28, 0.50)',
-      night: 'rgba(10, 18, 38, 0.40)',
-      dawn: 'rgba(92, 48, 22, 0.13)',
-      dusk: 'rgba(72, 28, 18, 0.22)',
-    };
-    lctx.globalCompositeOperation = 'source-over';
-    lctx.fillStyle = tintMap[tod];
-    lctx.fillRect(0, 0, width, height);
-
-    lctx.globalCompositeOperation = 'destination-out';
-    for (const p of props) {
-      if ((p.type === 'brazier' || p.type === 'campfire') && p.lit !== false) {
-        const sp = worldToScreen(p.x, p.y, 0.35);
-        const sx = (sp.x - camera.x) * camera.zoom + width * 0.5;
-        const sy = (sp.y - camera.y) * camera.zoom + height * 0.5;
-        const flick = 1 + Math.sin(time * 9 + p.x * 3) * 0.05;
-        const r = (p.radius ?? (p.type === 'campfire' ? 4.8 : 3.6)) * TILE_W * 0.54 * camera.zoom * flick;
-        const g = lctx.createRadialGradient(sx, sy, r * 0.08, sx, sy, r);
-        g.addColorStop(0, 'rgba(0,0,0,0.96)');
-        g.addColorStop(0.55, 'rgba(0,0,0,0.62)');
-        g.addColorStop(1, 'rgba(0,0,0,0)');
-        lctx.fillStyle = g;
-        lctx.beginPath();
-        lctx.arc(sx, sy, r, 0, Math.PI * 2);
-        lctx.fill();
-      }
-    }
-
-    ctx.drawImage(this.lightCanvas, 0, 0);
-
-    if (tod === 'night' || tod === 'midnight' || tod === 'dusk') {
+    if (tod === 'day' || tod === 'dawn') {
+      // Soft diagonal golden sunlight shafts across Judean valleys
       ctx.save();
       ctx.globalCompositeOperation = 'screen';
+      const sunGrad = ctx.createLinearGradient(0, 0, width * 0.85, height * 0.75);
+      sunGrad.addColorStop(0, tod === 'dawn' ? 'rgba(255, 192, 105, 0.16)' : 'rgba(255, 232, 175, 0.11)');
+      sunGrad.addColorStop(0.55, 'rgba(255, 200, 120, 0.03)');
+      sunGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = sunGrad;
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+    }
+
+    if (tod !== 'day') {
+      if (this.lightCanvas.width !== width || this.lightCanvas.height !== height) {
+        this.lightCanvas.width = width;
+        this.lightCanvas.height = height;
+      }
+      const lctx = this.lightCtx;
+      lctx.clearRect(0, 0, width, height);
+
+      const tintMap: Record<Exclude<TimeOfDay, 'day'>, string> = {
+        midnight: 'rgba(6, 12, 28, 0.48)',
+        night: 'rgba(10, 18, 38, 0.38)',
+        dawn: 'rgba(92, 48, 22, 0.12)',
+        dusk: 'rgba(72, 28, 18, 0.22)',
+      };
+      lctx.globalCompositeOperation = 'source-over';
+      lctx.fillStyle = tintMap[tod];
+      lctx.fillRect(0, 0, width, height);
+
+      lctx.globalCompositeOperation = 'destination-out';
       for (const p of props) {
         if ((p.type === 'brazier' || p.type === 'campfire') && p.lit !== false) {
           const sp = worldToScreen(p.x, p.y, 0.35);
           const sx = (sp.x - camera.x) * camera.zoom + width * 0.5;
           const sy = (sp.y - camera.y) * camera.zoom + height * 0.5;
-          const r = (p.type === 'campfire' ? 148 : 112) * camera.zoom;
-          const g = ctx.createRadialGradient(sx, sy, 2, sx, sy, r);
-          g.addColorStop(0, 'rgba(255, 168, 62, 0.25)');
-          g.addColorStop(1, 'rgba(255, 120, 20, 0)');
-          ctx.fillStyle = g;
-          ctx.beginPath();
-          ctx.arc(sx, sy, r, 0, Math.PI * 2);
-          ctx.fill();
+          const flick = 1 + Math.sin(time * 9 + p.x * 3) * 0.05;
+          const r = (p.radius ?? (p.type === 'campfire' ? 4.8 : 3.6)) * TILE_W * 0.56 * camera.zoom * flick;
+          const g = lctx.createRadialGradient(sx, sy, r * 0.08, sx, sy, r);
+          g.addColorStop(0, 'rgba(0,0,0,0.96)');
+          g.addColorStop(0.55, 'rgba(0,0,0,0.62)');
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+          lctx.fillStyle = g;
+          lctx.beginPath();
+          lctx.arc(sx, sy, r, 0, Math.PI * 2);
+          lctx.fill();
         }
       }
-      ctx.restore();
+
+      ctx.drawImage(this.lightCanvas, 0, 0);
+
+      if (tod === 'night' || tod === 'midnight' || tod === 'dusk') {
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        for (const p of props) {
+          if ((p.type === 'brazier' || p.type === 'campfire') && p.lit !== false) {
+            const sp = worldToScreen(p.x, p.y, 0.35);
+            const sx = (sp.x - camera.x) * camera.zoom + width * 0.5;
+            const sy = (sp.y - camera.y) * camera.zoom + height * 0.5;
+            const r = (p.type === 'campfire' ? 156 : 118) * camera.zoom;
+            const g = ctx.createRadialGradient(sx, sy, 2, sx, sy, r);
+            g.addColorStop(0, 'rgba(255, 168, 62, 0.28)');
+            g.addColorStop(1, 'rgba(255, 120, 20, 0)');
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(sx, sy, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
     }
+
+    // Subtle cinematic edge vignette framing the world cleanly
+    const vig = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.5,
+      Math.min(width, height) * 0.42,
+      width * 0.5,
+      height * 0.5,
+      Math.max(width, height) * 0.78
+    );
+    vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    vig.addColorStop(1, 'rgba(8, 6, 4, 0.34)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, width, height);
   }
 
   private drawScreenOverlays(

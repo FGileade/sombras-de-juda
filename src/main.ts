@@ -59,6 +59,10 @@ function resizeCanvas(): void {
   canvas.width = Math.floor(window.innerWidth * dpr);
   canvas.height = Math.floor(window.innerHeight * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const autoZoom = clamp(Math.min(window.innerWidth / 1280, window.innerHeight / 780), 0.78, 1.08);
+  if (engine.phase === 'title' || engine.phase === 'briefing') {
+    engine.camera.zoom = autoZoom;
+  }
 }
 window.addEventListener('resize', resizeCanvas);
 resizeCanvas();

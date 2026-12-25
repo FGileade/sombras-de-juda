@@ -115,7 +115,7 @@ export class GameEngine {
   public time = 0;
   public tacticalMode = false;
   public paused = false;
-  public showAllCones = false;
+  public showAllCones = true;
   public activeSkillSlot: SkillSlot | null = null;
   public alarmLevel = 0;
   public alarmTimer = 0;
@@ -806,6 +806,8 @@ export class GameEngine {
     const def = HERO_DEFS[hero.id].skills[slot];
     hero.cooldowns[slot] = def.cooldown;
     hero.facing = Math.atan2(targetPos.y - hero.y, targetPos.x - hero.x);
+    const skillIdx = slot === 'Q' ? 0 : slot === 'W' ? 1 : 2;
+    this.addBark(hero, HERO_BARKS[hero.id].skill[skillIdx]);
 
     // DAVI
     if (hero.id === 'davi') {

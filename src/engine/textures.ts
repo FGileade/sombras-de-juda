@@ -269,16 +269,17 @@ export class HDTextureAtlas {
 
     ctx.restore();
 
-    // Crisp subtle diamond bevel seam
-    this.traceDiamond(ctx, cx, topY);
-    ctx.strokeStyle =
-      type === 'carpet'
-        ? 'rgba(235, 185, 85, 0.35)'
-        : type === 'cobble' || type === 'stone_floor'
-        ? 'rgba(42, 34, 24, 0.32)'
-        : 'rgba(42, 30, 18, 0.14)';
-    ctx.lineWidth = 0.85;
-    ctx.stroke();
+    // Only draw masonry tile seams on architectural floors (cobble, stone_floor, carpet)
+    // Organic terrain (sand, dirt, grass, cave_floor) stays seamless and painterly!
+    if (type === 'carpet' || type === 'cobble' || type === 'stone_floor') {
+      this.traceDiamond(ctx, cx, topY);
+      ctx.strokeStyle =
+        type === 'carpet'
+          ? 'rgba(235, 185, 85, 0.34)'
+          : 'rgba(42, 34, 24, 0.24)';
+      ctx.lineWidth = 0.75;
+      ctx.stroke();
+    }
 
     return c;
   }
